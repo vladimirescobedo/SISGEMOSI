@@ -1,0 +1,3073 @@
+{% extends "base.html" %}
+
+{% block extra_css %}
+    /* Blueprint CAD Grid Style */
+    .blueprint-canvas {
+      background-color: #080f1d;
+      background-image: 
+        linear-gradient(rgba(37, 99, 235, 0.25) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(37, 99, 235, 0.25) 1px, transparent 1px),
+        linear-gradient(rgba(59, 130, 246, 0.08) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(59, 130, 246, 0.08) 1px, transparent 1px);
+      background-size: 100px 100px, 100px 100px, 20px 20px, 20px 20px;
+      background-position: -1px -1px, -1px -1px, -1px -1px, -1px -1px;
+    }
+    
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0b1322; }
+    ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: #334155; }
+
+    .no-select { user-select: none; -webkit-user-select: none; }
+    
+    .cad-element {
+      transition: box-shadow 0.15s ease, transform 0.1s ease;
+    }
+    .cad-element:hover {
+      box-shadow: 0 0 12px rgba(59, 130, 246, 0.5);
+    }
+    body > .container-fluid.flex-grow-1 {
+      padding-left: 0 !important;
+      padding-right: 0 !important;
+    }
+    body > footer {
+      margin-top: 0 !important;
+    }
+    body > nav .navbar-collapse {
+      visibility: visible;
+    }
+    #cadApp {
+      height: calc(100vh - 145px);
+      min-height: 620px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      background: #020617;
+      color: #f1f5f9;
+    }
+    #cadApp.readonly #btnOpenNewRoomModal,
+    #cadApp.readonly #btnOpenNewAssetModal,
+    #cadApp.readonly #excelImportButton,
+    #cadApp.readonly #btnAddOfficeQuick,
+    #cadApp.readonly #btnManageRoomsList,
+    #cadApp.readonly #btnSaveItemDetails,
+    #cadApp.readonly #btnRemoveFromCanvas,
+    #cadApp.readonly #btnDeleteItem,
+    #cadApp.readonly #btnRotateRight,
+    #cadApp.readonly #btnRotateLeft,
+    #cadApp.readonly #btnDeleteRoom,
+    #cadApp.readonly #btnSaveRoomDetails,
+    #cadApp.readonly #btnCreateRoomFromList,
+    #cadApp.readonly #btnResetData,
+    #cadApp.readonly #btnAddFloor,
+    #cadApp.readonly #btnEditFloor,
+    #cadApp.readonly #btnEditBuilding,
+    #cadApp.readonly #buildingResizeHandle,
+    #cadApp.readonly .btn-place-quick,
+    #cadApp.readonly .btn-unplace,
+    #cadApp.readonly .btn-delete-room-badge,
+    #cadApp.readonly .btn-edit-room-badge {
+      display: none !important;
+    }
+    #cadApp.catalog-readonly #btnOpenNewAssetModal,
+    #cadApp.catalog-readonly #excelImportButton {
+      display: none !important;
+    }
+    #cadApp.readonly #roomsLayer,
+    #cadApp.readonly #assetsLayer {
+      pointer-events: none;
+    }
+    #cadApp.readonly #editItemCondition,
+    #cadApp.readonly #editItemCode,
+    #cadApp.readonly #editItemTitle,
+    #cadApp.readonly #editItemBrand,
+    #cadApp.readonly #editItemModel,
+    #cadApp.readonly #editItemSerial,
+    #cadApp.readonly #editItemUser,
+    #cadApp.readonly #editItemRoom,
+    #cadApp.readonly #editItemNotes {
+      pointer-events: none;
+    }
+{% endblock %}
+
+{% block content %}
+<script>window.tailwind = { config: { corePlugins: { preflight: false } } };</script>
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.2/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.4/jspdf.plugin.autotable.min.js"></script>
+<div id="cadApp" class="{% if not puede_modificar %}readonly{% endif %}{% if not puede_modificar_inventario %} catalog-readonly{% endif %}">
+
+  <!-- TOP HEADER -->
+  <header class="bg-slate-900 border-b border-slate-800 px-4 py-2 flex flex-wrap items-center justify-between gap-3 shrink-0 shadow-lg z-30">
+    <div class="flex items-center gap-3">
+      <div class="w-10 h-10 rounded-lg bg-blue-600/20 border border-blue-500/40 flex items-center justify-center text-blue-400">
+        <i class="fa-solid fa-building-user text-xl"></i>
+      </div>
+      <div>
+        <div class="flex items-center gap-2">
+          <h1 class="text-sm font-bold text-slate-100 tracking-wide uppercase">BIENES PATRIMONIALES CAD</h1>
+          <span id="floorCountBadge" class="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-950 border border-emerald-800 text-emerald-400"></span>
+        </div>
+        <p class="text-[11px] text-slate-400">CAD de Distribución Física & Inventario Margesí / SIGA</p>
+      </div>
+    </div>
+
+    <!-- Buscador Global Rápido -->
+    <div class="flex-1 max-w-md relative">
+      <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
+      <input type="text" id="globalSearchInput" placeholder="Buscar código patrimonial, serie, bien o responsable..." 
+             class="w-full bg-slate-950/90 border border-slate-700/80 rounded-lg pl-8 pr-8 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500 transition-all">
+      <button id="clearSearchBtn" class="hidden absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 text-xs">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+      <div id="searchResultsBox" class="hidden absolute top-full left-0 right-0 mt-1.5 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl max-h-72 overflow-y-auto z-50 text-xs divide-y divide-slate-800"></div>
+    </div>
+
+    <!-- Acciones Principales -->
+    <div class="flex items-center gap-2">
+      <button id="btnAddFloor" class="px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white flex items-center gap-1.5 transition shadow" title="Agregar piso de la UT">
+        <i class="fa-solid fa-layer-group"></i> + Piso
+      </button>
+      <button id="btnEditFloor" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-1.5 transition" title="Editar etiqueta del piso actual">
+        <i class="fa-solid fa-pen"></i> Etiqueta
+      </button>
+      <button id="btnOpenNewRoomModal" class="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white flex items-center gap-1.5 transition shadow" title="Crear o etiquetar una nueva oficina">
+        <i class="fa-solid fa-vector-square"></i> + Nuevo Ambiente
+      </button>
+      {% if puede_modificar_inventario %}<button id="btnOpenNewAssetModal" class="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white flex items-center gap-1.5 transition shadow">
+        <i class="fa-solid fa-plus"></i> Nuevo Activo
+      </button>{% endif %}
+      <button id="btnOpenInventory" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition">
+        <i class="fa-solid fa-table-list text-emerald-400"></i> Inventario
+      </button>
+      {% if puede_modificar_inventario %}<label id="excelImportButton" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 cursor-pointer transition" title="Cargar archivo Excel (.xlsx)">
+        <i class="fa-solid fa-file-excel text-green-400"></i> Importar Excel
+        <input type="file" id="excelFileInput" accept=".xlsx, .xls, .csv" class="hidden">
+      </label>{% endif %}
+      <button id="btnExportJPG" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition" title="Exportar el plano actual como JPG">
+        <i class="fa-solid fa-image text-amber-400"></i> JPG
+      </button>
+      <button id="btnExportPDF" class="px-2.5 py-1.5 rounded-lg bg-red-900/70 hover:bg-red-800 border border-red-800 text-xs font-medium text-slate-100 flex items-center gap-1.5 transition" title="Exportar plano e inventario por oficina como PDF">
+        <i class="fa-solid fa-file-pdf"></i> PDF
+      </button>
+      <button id="btnExportPNG" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition" title="Exportar el plano actual como PNG">
+        <i class="fa-solid fa-image text-emerald-400"></i> PNG
+      </button>
+      <button id="btnExportCSV" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition" title="Exportar el inventario como CSV">
+        <i class="fa-solid fa-file-csv text-green-400"></i> CSV
+      </button>
+      {% if session.get('rol') == 'ADMIN' %}<button id="btnResetData" class="px-2 py-1.5 rounded-lg bg-red-950/40 hover:bg-red-900/60 border border-red-800/40 text-xs font-medium text-red-300 transition" title="Restablecer la maqueta sin borrar el inventario compartido">
+        <i class="fa-solid fa-rotate-left"></i>
+      </button>{% endif %}
+    </div>
+  </header>
+
+  <!-- PISOS CONFIGURADOS PARA ESTA UT -->
+  <div class="bg-slate-900/90 border-b border-slate-800 px-4 py-2 flex items-center justify-between gap-4 shrink-0 z-20">
+    <div class="flex items-center gap-2">
+      <span class="text-xs font-semibold text-slate-400 uppercase tracking-wider mr-1">Pisos Operativos:</span>
+      <div id="floorTabsContainer" class="flex gap-1.5">
+        <!-- Rendered from the saved floor configuration -->
+      </div>
+      <span class="text-[10px] text-slate-500 italic ml-2 hidden sm:inline">Selecciona un piso para editar su maqueta y ambientes.</span>
+    </div>
+
+    <!-- CAD Controls -->
+    <div class="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800">
+      <button id="btnZoomOut" class="w-7 h-7 rounded text-slate-400 hover:text-slate-200 hover:bg-slate-800 flex items-center justify-center text-xs transition" title="Reducir zoom">
+        <i class="fa-solid fa-minus"></i>
+      </button>
+      <span id="zoomLevelDisplay" class="text-[11px] font-mono text-slate-300 px-2 min-w-[48px] text-center">100%</span>
+      <button id="btnZoomIn" class="w-7 h-7 rounded text-slate-400 hover:text-slate-200 hover:bg-slate-800 flex items-center justify-center text-xs transition" title="Aumentar zoom">
+        <i class="fa-solid fa-plus"></i>
+      </button>
+      <div class="w-px h-4 bg-slate-800 mx-1"></div>
+      <button id="btnResetView" class="px-2 h-7 rounded text-slate-400 hover:text-slate-200 hover:bg-slate-800 flex items-center gap-1 text-[11px] transition">
+        <i class="fa-solid fa-crosshairs"></i> Centrar
+      </button>
+      <button id="btnToggleSnap" class="px-2 h-7 rounded text-slate-400 hover:text-slate-200 hover:bg-slate-800 flex items-center gap-1 text-[11px] transition text-blue-400">
+        <i class="fa-solid fa-border-all"></i> Snap 10px
+      </button>
+    </div>
+  </div>
+
+  <!-- MAIN WORKSPACE -->
+  <div class="flex-1 flex overflow-hidden relative">
+
+    <!-- LEFT SIDEBAR: RESPONSABLES & MOBILIARIO LIST -->
+    <aside class="w-84 bg-slate-900 border-r border-slate-800 flex flex-col shrink-0 z-10 shadow-xl" style="width: 340px;">
+      
+      <!-- Responsables Dropdown / Search -->
+      <div class="p-3 border-b border-slate-800 space-y-2 bg-slate-900/90">
+        <div class="flex items-center justify-between">
+          <label class="text-[11px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+            <i class="fa-solid fa-id-card-clip text-blue-400"></i> Asignación por Responsable
+          </label>
+          <span id="assignedCountBadge" class="text-[10px] bg-blue-950 text-blue-300 border border-blue-800 px-2 py-0.5 rounded-full font-mono">0 bienes</span>
+        </div>
+
+        <select id="workerSelect" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-yellow-300 font-medium focus:outline-none focus:border-blue-500">
+          <!-- Rendered dynamically: Sandra Ampuero, Vladimir Escobedo, etc. -->
+        </select>
+
+        <div class="flex items-center justify-between text-[11px] text-slate-400 pt-0.5">
+          <span id="workerFloorHint" class="text-blue-400 font-medium flex items-center gap-1">
+            <i class="fa-solid fa-map-pin"></i> Piso asignado
+          </span>
+          <button id="btnFilterFloorWorkers" class="text-[10px] text-slate-400 hover:text-slate-200 underline">
+            Ver solo de este piso
+          </button>
+        </div>
+      </div>
+
+      <!-- Action: Quick Add Room Button -->
+      <div class="px-3 py-2 bg-slate-950/80 border-b border-slate-800 flex items-center gap-2">
+        <button id="btnAddOfficeQuick" class="flex-1 py-1.5 px-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded text-xs text-slate-200 flex items-center justify-center gap-1.5 transition" title="Crear un nuevo ambiente en este piso">
+          <i class="fa-solid fa-vector-square text-indigo-400"></i> + Ambiente / Oficina
+        </button>
+        <button id="btnManageRoomsList" class="py-1.5 px-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded text-xs text-slate-300 hover:text-white flex items-center gap-1 transition" title="Lista de ambientes del piso">
+          <i class="fa-solid fa-layer-group text-sky-400"></i> Ambientes
+        </button>
+      </div>
+
+      <!-- Assets list of the selected worker -->
+      <div class="flex-1 overflow-y-auto p-3 space-y-2" id="workerAssetsContainer">
+        <!-- Asset Cards rendered here -->
+      </div>
+
+      <!-- Bottom Panel Footer: Quick instructions -->
+      <div class="p-2.5 bg-slate-950 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between">
+        <span class="flex items-center gap-1.5">
+          <i class="fa-solid fa-hand-pointer text-blue-400"></i>
+          <span>Clic en <b>"Ubicar"</b> o arrastra al plano</span>
+        </span>
+      </div>
+    </aside>
+
+    <!-- CENTER: CAD 2D CANVAS -->
+    <main class="flex-1 relative overflow-hidden bg-slate-950 flex flex-col">
+      <!-- Watermark / Coordinates badge -->
+      <div class="absolute top-3 left-4 z-10 pointer-events-none flex flex-col gap-1">
+        <div class="bg-slate-900/90 backdrop-blur border border-slate-700/80 rounded-lg px-3 py-1.5 shadow-xl flex items-center gap-3">
+          <span class="text-xs font-bold text-blue-400 font-mono tracking-wider flex items-center gap-1.5">
+            <i class="fa-solid fa-layer-group"></i> <span id="canvasFloorBadge">NIVEL 01</span>
+          </span>
+          <span class="text-slate-600">|</span>
+          <span id="activeFloorTitle" class="text-xs text-slate-300">Piso 1 - Recepción / Mesa de Partes / Coordinación</span>
+        </div>
+      </div>
+
+      <!-- Viewport / Blueprint Scene -->
+      <div id="viewportContainer" class="w-full h-full cursor-grab active:cursor-grabbing relative overflow-hidden blueprint-canvas no-select">
+        <div id="cadScene" class="absolute origin-top-left transition-transform duration-75 ease-out" style="transform: translate(60px, 40px) scale(1);">
+          
+          <!-- Límite Perimetral de la Planta Arquitectónica -->
+          <div id="buildingPerimeter" class="absolute border-2 border-dashed border-blue-500/40 rounded-xl pointer-events-none" style="left: 0px; top: 0px; width: 1150px; height: 750px;">
+            <button type="button" id="btnEditBuilding" class="absolute -top-6 left-2 pointer-events-auto text-[10px] font-mono tracking-widest uppercase text-blue-400 bg-slate-900/90 px-2 py-0.5 rounded border border-blue-900">
+              <span id="buildingBoundaryLabel">Límite Estructural Edificio UT Apurímac (115.0m x 75.0m)</span>
+              <i class="fa-solid fa-pen-to-square ml-1"></i>
+            </button>
+            <div class="absolute -top-3 right-4 flex items-center gap-1.5 bg-slate-900 px-2 py-1 rounded border border-slate-700 text-[10px] font-mono text-slate-300 shadow pointer-events-auto">
+              <i class="fa-solid fa-arrow-up text-red-500 font-bold"></i> <span id="buildingNorthLabel">NORTE</span>
+            </div>
+            <div id="buildingResizeHandle" class="hidden absolute -right-2 -bottom-2 w-5 h-5 rounded-full bg-blue-500 border-2 border-white pointer-events-auto cursor-nwse-resize" title="Arrastrar para ampliar o reducir la maqueta">
+            </div>
+          </div>
+
+          <!-- Capa 1: Ambientes y Oficinas -->
+          <div id="roomsLayer" class="absolute top-0 left-0 pointer-events-auto"></div>
+
+          <!-- Capa 2: Bienes Patrimoniales en el Plano -->
+          <div id="assetsLayer" class="absolute top-0 left-0 pointer-events-auto"></div>
+
+        </div>
+      </div>
+    </main>
+
+    <!-- RIGHT PANEL: FICHA TÉCNICA DEL BIEN PATRIMONIAL SELECCIONADO -->
+    <aside id="inspectorPanel" class="w-84 bg-slate-900 border-l border-slate-800 flex flex-col shrink-0 z-20 shadow-2xl transition-all duration-300 translate-x-full absolute right-0 top-0 bottom-0" style="width: 330px;">
+      <div class="p-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-900/90">
+        <div class="flex items-center gap-2">
+          <div id="inspectorTypeIcon" class="w-8 h-8 rounded bg-blue-600/20 text-blue-400 flex items-center justify-center text-sm">
+            <i class="fa-solid fa-desktop"></i>
+          </div>
+          <div>
+            <h3 class="text-xs font-bold text-slate-200" id="inspectorHeaderTitle">Ficha Técnica Margesí</h3>
+            <p class="text-[10px] text-slate-400 font-mono" id="inspectorSubTitle">SBN / UT Apurímac</p>
+          </div>
+        </div>
+        <button id="btnCloseInspector" class="text-slate-400 hover:text-slate-200 text-sm p-1">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <div class="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
+        
+        <!-- Estado Físico y Rotación -->
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="block text-[10px] text-slate-400 uppercase mb-1">Estado Físico</label>
+            <select id="editItemCondition" class="w-full bg-slate-950 border border-slate-700 text-xs text-slate-200 rounded px-2 py-1.5 focus:outline-none focus:border-blue-500">
+              <option value="BUENO">🟢 BUENO</option>
+              <option value="REGULAR">🟡 REGULAR</option>
+              <option value="MALO">🔴 MALO</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-[10px] text-slate-400 uppercase mb-1">Rotación Ícono</label>
+            <div class="flex gap-1">
+              <button id="btnRotateLeft" class="flex-1 py-1 bg-slate-800 hover:bg-slate-700 rounded text-slate-200 text-xs transition" title="Girar -90°">
+                <i class="fa-solid fa-rotate-left"></i>
+              </button>
+              <button id="btnRotateRight" class="flex-1 py-1 bg-slate-800 hover:bg-slate-700 rounded text-slate-200 text-xs transition" title="Girar +90°">
+                <i class="fa-solid fa-rotate-right"></i>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Código Margesí / Patrimonial -->
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
+            Código Patrimonial (Margesí) *
+          </label>
+          <div class="relative">
+            <i class="fa-solid fa-barcode absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500"></i>
+            <input type="text" id="editItemCode" class="w-full bg-slate-950 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-xs text-yellow-400 font-mono font-bold focus:outline-none focus:border-blue-500">
+          </div>
+        </div>
+
+        <!-- Descripción -->
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
+            Denominación del Bien
+          </label>
+          <input type="text" id="editItemTitle" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-blue-500">
+        </div>
+
+        <!-- Marca / Modelo -->
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="block text-[10px] text-slate-400 uppercase mb-1">Marca</label>
+            <input type="text" id="editItemBrand" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-blue-500">
+          </div>
+          <div>
+            <label class="block text-[10px] text-slate-400 uppercase mb-1">Modelo</label>
+            <input type="text" id="editItemModel" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-blue-500">
+          </div>
+        </div>
+
+        <!-- Serie -->
+        <div>
+          <label class="block text-[10px] text-slate-400 uppercase mb-1">Número de Serie</label>
+          <input type="text" id="editItemSerial" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-200 font-mono focus:outline-none focus:border-blue-500">
+        </div>
+
+        <!-- Responsable -->
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
+            Custodio / asignación (Mobiliario)
+          </label>
+          <div class="relative">
+            <i class="fa-solid fa-user absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500"></i>
+            <input type="text" id="editItemUser" readonly title="La asignación se sincroniza desde el submódulo de Mobiliario y Bienes Patrimoniales" class="w-full bg-slate-950 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-200">
+          </div>
+        </div>
+
+        <!-- Ambiente / Oficina -->
+        <div>
+          <label class="block text-[10px] text-slate-400 uppercase mb-1">Ambiente / Oficina Asignada</label>
+          <input type="text" id="editItemRoom" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-blue-500">
+        </div>
+
+        <!-- Mover a otro piso -->
+        <div>
+          <label class="block text-[10px] text-slate-400 uppercase mb-1">Piso Operativo</label>
+          <select id="editItemFloor" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-blue-500"></select>
+        </div>
+
+        <!-- Observaciones -->
+        <div>
+          <label class="block text-[10px] text-slate-400 uppercase mb-1">Observaciones</label>
+          <textarea id="editItemNotes" rows="2" class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs text-slate-200 focus:outline-none focus:border-blue-500"></textarea>
+        </div>
+
+        <!-- Coordenadas CAD -->
+        <div class="bg-slate-950 p-2 rounded-lg border border-slate-800 text-[10px] text-slate-400 font-mono flex items-center justify-between">
+          <span id="editItemCoords">X: 0px | Y: 0px</span>
+          <span id="editItemRotation">0°</span>
+        </div>
+
+        <div class="pt-2 flex flex-col gap-2">
+          <button id="btnSaveItemDetails" class="w-full py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg font-medium text-xs shadow-lg transition flex items-center justify-center gap-1.5">
+            <i class="fa-solid fa-floppy-disk"></i> Guardar Cambios
+          </button>
+          <button id="btnRemoveFromCanvas" class="w-full py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 rounded-lg text-xs transition flex items-center justify-center gap-1.5" title="Regresar el bien a la lista de pendientes sin eliminarlo del sistema">
+            <i class="fa-solid fa-arrow-rotate-left text-yellow-400"></i> Quitar del Plano (Pendiente)
+          </button>
+          <button id="btnDeleteItem" class="w-full py-1.5 bg-red-950/40 hover:bg-red-900/60 border border-red-800/60 text-red-300 rounded-lg text-xs transition flex items-center justify-center gap-1.5">
+            <i class="fa-solid fa-ban"></i> Gestionar baja en Mobiliario
+          </button>
+        </div>
+
+      </div>
+    </aside>
+
+    <!-- RIGHT PANEL: INSPECTOR Y EDICIÓN DE AMBIENTES / OFICINAS -->
+    <aside id="roomInspectorPanel" class="w-84 bg-slate-900 border-l border-slate-800 flex flex-col shrink-0 z-20 shadow-2xl transition-all duration-300 translate-x-full absolute right-0 top-0 bottom-0" style="width: 330px;">
+      <div class="p-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-900/90">
+        <div class="flex items-center gap-2">
+          <div class="w-8 h-8 rounded bg-indigo-600/20 text-indigo-400 flex items-center justify-center text-sm">
+            <i class="fa-solid fa-vector-square"></i>
+          </div>
+          <div>
+            <h3 class="text-xs font-bold text-slate-200" id="roomInspectorHeaderTitle">Edición de Ambiente</h3>
+            <p class="text-[10px] text-slate-400 font-mono" id="roomInspectorSubTitle">Oficina / Espacio Físico</p>
+          </div>
+        </div>
+        <button id="btnCloseRoomInspector" class="text-slate-400 hover:text-slate-200 text-sm p-1">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <div class="flex-1 overflow-y-auto p-4 space-y-3.5 text-xs">
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-300 mb-1">Nombre o Etiqueta del Ambiente *</label>
+          <div class="relative">
+            <i class="fa-solid fa-tag absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500"></i>
+            <input type="text" id="editRoomName" placeholder="Ej: Mesa de Partes / Atención al Usuario" class="w-full bg-slate-950 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-xs text-yellow-300 font-bold focus:outline-none focus:border-indigo-500">
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-300 mb-1">Color / Estilo del Ambiente</label>
+          <select id="editRoomColor" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500">
+            <option value="border-blue-500/60 bg-blue-950/20">🔵 Azul - Atención / Mesa de Partes</option>
+            <option value="border-emerald-500/60 bg-emerald-950/20">🟢 Verde - Sistemas / Soporte TI</option>
+            <option value="border-yellow-500/60 bg-yellow-950/20">🟡 Amarillo - Jefatura / Dirección (JUT)</option>
+            <option value="border-purple-500/60 bg-purple-950/20">🟣 Morado - Asesoría Legal / Supervisión</option>
+            <option value="border-sky-500/60 bg-sky-950/20">🔷 Celeste - Administración / Personal</option>
+            <option value="border-teal-500/60 bg-teal-950/20">🟢 Turquesa - Coordinación Técnica</option>
+            <option value="border-amber-500/60 bg-amber-950/20">🟠 Ámbar - Almacén / Archivo Central</option>
+            <option value="border-indigo-500/60 bg-indigo-950/25">🟣 Índigo - Auditorio / Sesiones</option>
+            <option value="border-slate-500/60 bg-slate-900/30">⚪ Gris - Hall / Pasadizo / Circulación</option>
+          </select>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="block text-[10px] text-slate-400 uppercase mb-1">Ancho (px)</label>
+            <input type="number" id="editRoomWidth" min="100" max="1100" step="10" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-indigo-500">
+          </div>
+          <div>
+            <label class="block text-[10px] text-slate-400 uppercase mb-1">Alto (px)</label>
+            <input type="number" id="editRoomHeight" min="80" max="700" step="10" class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-indigo-500">
+          </div>
+        </div>
+
+        <!-- Bienes situados dentro del ambiente -->
+        <div class="bg-slate-950 p-2.5 rounded-lg border border-slate-800 space-y-1.5">
+          <span class="text-[10px] uppercase font-bold text-slate-400 block tracking-wider flex items-center justify-between">
+            <span>Bienes en este Ambiente</span>
+            <span id="roomAssetCountBadge" class="text-blue-400 font-mono">0 activos</span>
+          </span>
+          <div id="roomAssetsSummary" class="text-[11px] text-slate-400 max-h-32 overflow-y-auto space-y-1">
+            <!-- Asset list inside this room -->
+          </div>
+        </div>
+
+        <div class="pt-2 flex flex-col gap-2">
+          <button id="btnSaveRoomDetails" class="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg font-medium text-xs shadow-lg transition flex items-center justify-center gap-1.5">
+            <i class="fa-solid fa-floppy-disk"></i> Guardar Cambios de Etiqueta
+          </button>
+          <button id="btnDeleteRoom" class="w-full py-1.5 bg-red-950/40 hover:bg-red-900/60 border border-red-800/60 text-red-300 rounded-lg text-xs transition flex items-center justify-center gap-1.5">
+            <i class="fa-solid fa-trash-can"></i> Eliminar este Ambiente
+          </button>
+        </div>
+      </div>
+    </aside>
+
+  </div>
+
+  <!-- MODAL: AGREGAR / EDITAR AMBIENTE -->
+  <div id="roomModal" class="hidden fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-xl w-full max-w-md flex flex-col shadow-2xl overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-900">
+        <div class="flex items-center gap-2.5">
+          <div class="w-8 h-8 rounded-lg bg-indigo-600/20 text-indigo-400 flex items-center justify-center">
+            <i class="fa-solid fa-vector-square text-base"></i>
+          </div>
+          <h2 class="text-sm font-bold text-slate-100" id="roomModalTitle">Crear Nuevo Ambiente / Oficina</h2>
+        </div>
+        <button id="btnCloseRoomModal" class="text-slate-400 hover:text-slate-200 text-lg">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <form id="roomForm" class="p-5 space-y-3.5 text-xs">
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-300 mb-1">Nombre / Etiqueta del Ambiente *</label>
+          <input type="text" id="modalRoomName" required placeholder="Ej: Mesa de Partes / Atención al Usuario" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-yellow-300 font-bold focus:outline-none focus:border-indigo-500">
+        </div>
+
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-300 mb-1">Piso Operativo *</label>
+          <select id="modalRoomFloor" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 focus:outline-none focus:border-indigo-500"></select>
+        </div>
+
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-300 mb-1">Estilo y Color de Fondo</label>
+          <select id="modalRoomColor" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 focus:outline-none focus:border-indigo-500">
+            <option value="border-blue-500/60 bg-blue-950/20">🔵 Azul - Atención / Mesa de Partes</option>
+            <option value="border-emerald-500/60 bg-emerald-950/20">🟢 Verde - Sistemas / Soporte TI</option>
+            <option value="border-yellow-500/60 bg-yellow-950/20">🟡 Amarillo - Jefatura / Dirección (JUT)</option>
+            <option value="border-purple-500/60 bg-purple-950/20">🟣 Morado - Asesoría Legal / Supervisión</option>
+            <option value="border-sky-500/60 bg-sky-950/20">🔷 Celeste - Administración / Personal</option>
+            <option value="border-teal-500/60 bg-teal-950/20">🟢 Turquesa - Coordinación Técnica</option>
+            <option value="border-amber-500/60 bg-amber-950/20">🟠 Ámbar - Almacén / Archivo Central</option>
+            <option value="border-indigo-500/60 bg-indigo-950/25">🟣 Índigo - Auditorio Institucional</option>
+            <option value="border-slate-500/60 bg-slate-900/30">⚪ Gris - Hall Principal / Pasadizo</option>
+          </select>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-[10px] text-slate-400 uppercase mb-1">Ancho (px)</label>
+            <input type="number" id="modalRoomWidth" value="340" min="120" max="1100" step="10" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-slate-200 focus:outline-none focus:border-indigo-500">
+          </div>
+          <div>
+            <label class="block text-[10px] text-slate-400 uppercase mb-1">Alto (px)</label>
+            <input type="number" id="modalRoomHeight" value="260" min="80" max="700" step="10" class="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1 text-slate-200 focus:outline-none focus:border-indigo-500">
+          </div>
+        </div>
+
+        <div class="pt-3 border-t border-slate-800 flex justify-end gap-2">
+          <button type="button" id="btnCancelRoomModal" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs transition">
+            Cancelar
+          </button>
+          <button type="submit" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold shadow transition flex items-center gap-1.5">
+            <i class="fa-solid fa-check"></i> Crear Ambiente
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: GESTIÓN Y LISTADO DE AMBIENTES DEL PISO -->
+  <div id="roomsListModal" class="hidden fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-xl w-full max-w-2xl flex flex-col shadow-2xl overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-900">
+        <div class="flex items-center gap-2.5">
+          <div class="w-8 h-8 rounded-lg bg-sky-600/20 text-sky-400 flex items-center justify-center">
+            <i class="fa-solid fa-layer-group text-base"></i>
+          </div>
+          <h2 class="text-sm font-bold text-slate-100" id="roomsListModalTitle">Ambientes y Oficinas Registrados</h2>
+        </div>
+        <button id="btnCloseRoomsListModal" class="text-slate-400 hover:text-slate-200 text-lg">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <div class="p-4 overflow-y-auto max-h-[70vh] space-y-2" id="roomsListContainer">
+        <!-- Rendered list of rooms -->
+      </div>
+
+      <div class="p-3 bg-slate-950 border-t border-slate-800 flex items-center justify-between text-xs">
+        <span class="text-slate-400">Puedes editar o renombrar cualquier ambiente directamente desde aquí.</span>
+        <button id="btnCreateRoomFromList" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded text-xs font-semibold flex items-center gap-1.5 transition">
+          <i class="fa-solid fa-plus"></i> + Crear Ambiente
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: AGREGAR / CREAR NUEVO ACTIVO PATRIMONIAL -->
+  <div id="newAssetModal" class="hidden fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-xl w-full max-w-lg flex flex-col shadow-2xl overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-900">
+        <div class="flex items-center gap-2.5">
+          <div class="w-8 h-8 rounded-lg bg-blue-600/20 text-blue-400 flex items-center justify-center">
+            <i class="fa-solid fa-plus text-base"></i>
+          </div>
+          <h2 class="text-sm font-bold text-slate-100">Registrar Nuevo Activo Patrimonial</h2>
+        </div>
+        <button id="btnCloseNewAssetModal" class="text-slate-400 hover:text-slate-200 text-lg">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <form id="newAssetForm" class="p-5 space-y-3.5 text-xs overflow-y-auto max-h-[75vh]">
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-300 mb-1">Tipo de Bien / Icono *</label>
+          <select id="newAssetType" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 focus:outline-none focus:border-blue-500">
+            <option value="pc">🖥️ Unidad Central de Proceso / CPU / PC</option>
+            <option value="monitor">🖥️ Monitor Plano</option>
+            <option value="teclado">⌨️ Teclado / Keyboard</option>
+            <option value="laptop">💻 Laptop / Computadora Portátil</option>
+            <option value="impresora">🖨️ Impresora / Multifuncional</option>
+            <option value="escritorio">🪑 Escritorio / Mesa de Melamina</option>
+            <option value="silla">🪑 Silla Giratoria / Silla Fija</option>
+            <option value="archivador">🗄️ Estante / Archivador Metálico</option>
+            <option value="switch">🔀 Switch / Enrutador / Rack</option>
+            <option value="proyector">📽️ Proyector Multimedia</option>
+            <option value="otro">📦 Otro Bien Mueble</option>
+          </select>
+        </div>
+
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-300 mb-1">Código Margesí / Patrimonial *</label>
+          <input type="text" id="newAssetCode" required placeholder="Ej: 740881890123" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 font-mono text-yellow-300 font-bold focus:outline-none focus:border-blue-500">
+        </div>
+
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-300 mb-1">Descripción / Denominación *</label>
+          <input type="text" id="newAssetTitle" required placeholder="Ej: MONITOR PLANO DELL P2217H" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 focus:outline-none focus:border-blue-500">
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-[10px] text-slate-400 uppercase mb-1">Marca</label>
+            <input type="text" id="newAssetBrand" placeholder="Ej: DELL, LENOVO, HP" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 focus:outline-none focus:border-blue-500">
+          </div>
+          <div>
+            <label class="block text-[10px] text-slate-400 uppercase mb-1">Modelo</label>
+            <input type="text" id="newAssetModel" placeholder="Ej: P2217H, M910S" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 focus:outline-none focus:border-blue-500">
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-[10px] text-slate-400 uppercase mb-1">Número de Serie</label>
+          <input type="text" id="newAssetSerial" placeholder="Ej: CN-0H754T..." class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 font-mono text-slate-200 focus:outline-none focus:border-blue-500">
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-300 mb-1">Asignación inicial</label>
+            <input type="text" id="newAssetUser" value="EN ALMACÉN" readonly class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-400">
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-300 mb-1">Piso Operativo *</label>
+            <select id="newAssetFloor" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 focus:outline-none focus:border-blue-500"></select>
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-[10px] text-slate-400 uppercase mb-1">Estado Físico</label>
+          <select id="newAssetCondition" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 focus:outline-none focus:border-blue-500">
+            <option value="BUENO">🟢 BUENO</option>
+            <option value="REGULAR">🟡 REGULAR</option>
+            <option value="MALO">🔴 MALO</option>
+          </select>
+        </div>
+
+        <div class="pt-3 border-t border-slate-800 flex justify-end gap-2">
+          <button type="button" id="btnCancelNewAsset" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs transition">
+            Cancelar
+          </button>
+          <button type="submit" class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold shadow transition">
+            Guardar e Integrar al Panel
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: TABLA DE INVENTARIO GENERAL -->
+  <div id="inventoryModal" class="hidden fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-xl w-full max-w-6xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+      
+      <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-900">
+        <div class="flex items-center gap-3">
+          <div class="w-9 h-9 rounded-lg bg-emerald-600/20 text-emerald-400 flex items-center justify-center">
+            <i class="fa-solid fa-file-invoice text-lg"></i>
+          </div>
+          <div>
+            <h2 class="text-sm font-bold text-slate-100">Inventario Patrimonial General - UT Apurímac</h2>
+            <p id="inventoryScopeLabel" class="text-xs text-slate-400">Datos compartidos con Préstamos / Mobiliario; custodios según préstamo activo.</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="btnExportCSVModal" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium rounded-lg flex items-center gap-1.5 transition shadow">
+            <i class="fa-solid fa-file-excel"></i> Descargar CSV
+          </button>
+          <button id="btnCloseInventory" class="text-slate-400 hover:text-slate-200 text-lg p-1.5">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- Filters Inside Modal -->
+      <div class="px-5 py-2.5 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div class="flex flex-wrap items-center gap-3">
+          <div class="flex items-center gap-1.5">
+            <span class="text-slate-400">Piso:</span>
+            <select id="modalFloorFilter" class="bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200 focus:outline-none"></select>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span class="text-slate-400">Estado en Plano:</span>
+            <select id="modalPlacedFilter" class="bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200 focus:outline-none">
+              <option value="ALL">Todos</option>
+              <option value="placed">Ubicados en Plano</option>
+              <option value="unplaced">Pendientes por Ubicar</option>
+            </select>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span class="text-slate-400">Buscar:</span>
+            <input type="text" id="modalSearchFilter" placeholder="Filtrar por texto..." class="bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-slate-200 focus:outline-none text-xs">
+          </div>
+        </div>
+
+        <div class="text-slate-300 font-mono text-[11px]">
+          Total: <b id="statTotalItems" class="text-blue-400">0</b> activos registrados
+        </div>
+      </div>
+
+      <!-- Table View -->
+      <div class="flex-1 overflow-auto p-4">
+        <table class="w-full text-left text-xs border-collapse">
+          <thead>
+            <tr class="border-b border-slate-800 text-slate-400 font-semibold bg-slate-950/80 sticky top-0">
+              <th class="p-2.5">Piso</th>
+              <th class="p-2.5">Cód. Patrimonial</th>
+              <th class="p-2.5">Denominación</th>
+              <th class="p-2.5">Marca / Modelo</th>
+              <th class="p-2.5">N° Serie</th>
+              <th class="p-2.5">Responsable</th>
+              <th class="p-2.5">Ambiente</th>
+              <th class="p-2.5">Estado</th>
+              <th class="p-2.5">Plano</th>
+              <th class="p-2.5 text-center">Acción</th>
+            </tr>
+          </thead>
+          <tbody id="inventoryTableBody" class="divide-y divide-slate-800/60 text-slate-300">
+            <!-- Rendered by JS -->
+          </tbody>
+        </table>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- TOAST NOTIFICATION -->
+  <div id="toastNotification" class="fixed bottom-5 right-5 bg-slate-900 border border-slate-700 text-slate-200 px-4 py-2.5 rounded-lg shadow-2xl flex items-center gap-2.5 text-xs transition-opacity duration-300 opacity-0 pointer-events-none z-50">
+    <i id="toastIcon" class="fa-solid fa-circle-check text-emerald-400"></i>
+    <span id="toastMessage">Operación realizada con éxito</span>
+  </div>
+
+  <!-- JAVASCRIPT LOGIC -->
+  <script>
+    /**
+     * UT APURÍMAC - CAD PATRIMONIAL CON PISOS CONFIGURABLES
+     * Base de datos precargada y estructurada por trabajador y ubicación física.
+     */
+
+    const CAN_EDIT = {{ puede_modificar|tojson }};
+    const CAN_EDIT_CATALOG = {{ puede_modificar_inventario|tojson }};
+    const API_STATE_URL = {{ url_for('api_bienes_patrimoniales_estado')|tojson }};
+    const API_INITIALIZE_URL = {{ url_for('api_inicializar_bienes_patrimoniales')|tojson }};
+    const CSRF_TOKEN = {{ csrf_token()|tojson }};
+    let saveTimer = null;
+    let saveQueue = Promise.resolve();
+    let STATE_VERSION = 0;
+    let saveBlocked = false;
+
+    const DEFAULT_FLOORS = [
+      { number: 1, label: "Piso 1 - Recepción, Mesa de Partes & Coordinación" },
+      { number: 2, label: "Piso 2 - Asesoría Legal, Administración & Supervisión" },
+      { number: 3, label: "Piso 3 - Dirección / JUT, Coordinación Técnica & Sistemas" },
+      { number: 6, label: "Piso 6 - Auditorio Institucional & Archivo Central" }
+    ];
+    const DEFAULT_BUILDING = {
+      name: "Edificio UT Apurímac",
+      width: 1150,
+      height: 750,
+      widthMeters: 115,
+      heightMeters: 75,
+      northLabel: "NORTE"
+    };
+
+    // Configuración visual por tipo de bien mueble
+    const ASSET_TYPES = {
+      'pc': { label: 'CPU / PC', icon: 'fa-desktop', color: 'text-blue-400', bg: 'bg-blue-600/20', border: 'border-blue-500' },
+      'monitor': { label: 'Monitor', icon: 'fa-tv', color: 'text-sky-400', bg: 'bg-sky-600/20', border: 'border-sky-500' },
+      'teclado': { label: 'Teclado', icon: 'fa-keyboard', color: 'text-indigo-400', bg: 'bg-indigo-600/20', border: 'border-indigo-500' },
+      'laptop': { label: 'Laptop', icon: 'fa-laptop', color: 'text-cyan-400', bg: 'bg-cyan-600/20', border: 'border-cyan-500' },
+      'impresora': { label: 'Impresora', icon: 'fa-print', color: 'text-amber-400', bg: 'bg-amber-600/20', border: 'border-amber-500' },
+      'escritorio': { label: 'Escritorio', icon: 'fa-table', color: 'text-emerald-400', bg: 'bg-emerald-600/20', border: 'border-emerald-500' },
+      'silla': { label: 'Silla', icon: 'fa-chair', color: 'text-teal-400', bg: 'bg-teal-600/20', border: 'border-teal-500' },
+      'archivador': { label: 'Archivador', icon: 'fa-boxes-stacked', color: 'text-purple-400', bg: 'bg-purple-600/20', border: 'border-purple-500' },
+      'switch': { label: 'Switch/Red', icon: 'fa-server', color: 'text-rose-400', bg: 'bg-rose-600/20', border: 'border-rose-500' },
+      'proyector': { label: 'Proyector', icon: 'fa-video', color: 'text-yellow-400', bg: 'bg-yellow-600/20', border: 'border-yellow-500' },
+      'otro': { label: 'Bien Mueble', icon: 'fa-cube', color: 'text-slate-400', bg: 'bg-slate-700/20', border: 'border-slate-500' }
+    };
+
+    // --- BASE DE DATOS INICIAL CON BIENES DE UT APURIMAC (INCLUYENDO A SANDRA AMPUERO Y EQUIPO) ---
+    function getDefaultAssetsDatabase() {
+      return [
+        // --- SANDRA AMPUERO (PISO 1) ---
+        { id: "ut_1", code: "740881890123", title: "MONITOR PLANO DELL P2217H", type: "monitor", brand: "DELL", model: "P2217H", serial: "CN-0H754T-74261-76L-2U9L", user: "SANDRA AMPUERO", floor: 1, condition: "BUENO", room: "Mesa de Partes / Atención al Usuario", placed: true, x: 140, y: 120, rotation: 0, notes: "Monitor principal" },
+        { id: "ut_2", code: "740899990145", title: "UNIDAD CENTRAL DE PROCESO - CPU LENOVO M910S", type: "pc", brand: "LENOVO", model: "THINKCENTRE M910S", serial: "MJ06HXY4", user: "SANDRA AMPUERO", floor: 1, condition: "BUENO", room: "Mesa de Partes / Atención al Usuario", placed: true, x: 140, y: 180, rotation: 0, notes: "Equipo de trabajo operativo" },
+        { id: "ut_3", code: "740878500210", title: "TECLADO - KEYBOARD LENOVO USB", type: "teclado", brand: "LENOVO", model: "KU-0225", serial: "01349882", user: "SANDRA AMPUERO", floor: 1, condition: "BUENO", room: "Mesa de Partes / Atención al Usuario", placed: true, x: 190, y: 140, rotation: 0, notes: "Teclado estándar" },
+        { id: "ut_4", code: "746433500334", title: "ESCRITORIO DE MELAMINA EN L", type: "escritorio", brand: "IMPORTADO", model: "MODULAR", serial: "S/N", user: "SANDRA AMPUERO", floor: 1, condition: "BUENO", room: "Mesa de Partes / Atención al Usuario", placed: true, x: 120, y: 100, rotation: 0, notes: "Puesto de atención" },
+        { id: "ut_5", code: "746485500412", title: "SILLA GIRATORIA DE METAL TAPIZADA", type: "silla", brand: "ERGO", model: "OPERATIVA", serial: "S/N", user: "SANDRA AMPUERO", floor: 1, condition: "BUENO", room: "Mesa de Partes / Atención al Usuario", placed: true, x: 140, y: 240, rotation: 0, notes: "Silla de oficina ergonómica" },
+        { id: "ut_6", code: "746485500413", title: "SILLA FIJA DE PLASTICO / METAL", type: "silla", brand: "NACIONAL", model: "VISITA", serial: "S/N", user: "SANDRA AMPUERO", floor: 1, condition: "BUENO", room: "Mesa de Partes / Atención al Usuario", placed: true, x: 250, y: 130, rotation: 0, notes: "Silla de atención usuario" },
+
+        // --- VLADIMIR ESCOBEDO (PISO 1 / SOPORTE TI) ---
+        { id: "ut_7", code: "740881890188", title: "MONITOR PLANO HP 21.5 PULG", type: "monitor", brand: "HP", model: "V214A", serial: "3CQ918118V", user: "VLADIMIR ESCOBEDO", floor: 1, condition: "BUENO", room: "Soporte TI / Redes", placed: true, x: 520, y: 120, rotation: 0, notes: "Estación técnica" },
+        { id: "ut_8", code: "740899990199", title: "CPU HP PRODESK 400 G5", type: "pc", brand: "HP", model: "PRODESK 400", serial: "MXL9272301", user: "VLADIMIR ESCOBEDO", floor: 1, condition: "BUENO", room: "Soporte TI / Redes", placed: true, x: 520, y: 180, rotation: 0, notes: "Equipo de administración de redes" },
+        { id: "ut_9", code: "740878500215", title: "TECLADO HP USB", type: "teclado", brand: "HP", model: "SK-2120", serial: "HP-899120", user: "VLADIMIR ESCOBEDO", floor: 1, condition: "BUENO", room: "Soporte TI / Redes", placed: false, x: 0, y: 0, rotation: 0, notes: "" },
+        { id: "ut_10", code: "740890000012", title: "SWITCH CISCO CATALYST 2960", type: "switch", brand: "CISCO", model: "WS-C2960X-48TD-L", serial: "FCW2143A02", user: "VLADIMIR ESCOBEDO", floor: 1, condition: "BUENO", room: "Soporte TI / Redes", placed: true, x: 680, y: 100, rotation: 0, notes: "Gabinete rack principal" },
+        { id: "ut_11", code: "746433500350", title: "ESCRITORIO DE MADERA Y MELAMINA", type: "escritorio", brand: "NACIONAL", model: "1.20M", serial: "S/N", user: "VLADIMIR ESCOBEDO", floor: 1, condition: "REGULAR", room: "Soporte TI / Redes", placed: true, x: 500, y: 100, rotation: 0, notes: "" },
+        { id: "ut_12", code: "746485500450", title: "SILLA GIRATORIA NEGRA", type: "silla", brand: "ERGO", model: "PLUS", serial: "S/N", user: "VLADIMIR ESCOBEDO", floor: 1, condition: "BUENO", room: "Soporte TI / Redes", placed: true, x: 520, y: 240, rotation: 0, notes: "" },
+
+        // --- ALMACÉN UTI / VLADIMIR (PISO 1) ---
+        { id: "ut_13", code: "740899990501", title: "IMPRESORA MULTIFUNCIONAL KYOCERA", type: "impresora", brand: "KYOCERA", model: "ECOSYS M3655IDN", serial: "V39281900", user: "VLADIMIR ALMACEN INFORMATICA", floor: 1, condition: "BUENO", room: "Almacén UTI", placed: true, x: 620, y: 420, rotation: 0, notes: "Multifuncional de red" },
+        { id: "ut_14", code: "740899990502", title: "MONITOR PLANO LG 19.5 EN RESERVA", type: "monitor", brand: "LG", model: "20MK400H", serial: "910NDSK299", user: "VLADIMIR ALMACEN INFORMATICA", floor: 1, condition: "REGULAR", room: "Almacén UTI", placed: false, x: 0, y: 0, rotation: 0, notes: "En custodia técnica" },
+        { id: "ut_15", code: "746405500110", title: "ESTANTE METALICO DE 5 NIVELES", type: "archivador", brand: "MODUMETAL", model: "ANGULO RANURADO", serial: "S/N", user: "VLADIMIR ALMACEN INFORMATICA", floor: 1, condition: "BUENO", room: "Almacén UTI", placed: true, x: 500, y: 420, rotation: 0, notes: "Almacén de suministros UTI" },
+
+        // --- DALIA CÁCERES (PISO 2 - ASESORÍA LEGAL / SUPERVISIÓN) ---
+        { id: "ut_16", code: "740899990220", title: "COMPUTADORA PORTATIL LAPTOP HP PROBOOK", type: "laptop", brand: "HP", model: "PROBOOK 450 G8", serial: "5CD1298LMN", user: "DALIA CACERES", floor: 2, condition: "BUENO", room: "Asesoría Legal / Supervisión", placed: true, x: 180, y: 150, rotation: 0, notes: "Equipo asignado a supervisión" },
+        { id: "ut_17", code: "740881890221", title: "MONITOR PLANO SAMSUNG 24 PULG", type: "monitor", brand: "SAMSUNG", model: "LF24T350", serial: "0Z4F84TM90", user: "DALIA CACERES", floor: 2, condition: "BUENO", room: "Asesoría Legal / Supervisión", placed: true, x: 240, y: 140, rotation: 0, notes: "Pantalla extendida" },
+        { id: "ut_18", code: "746433500360", title: "ESCRITORIO GERENCIAL CON CAJONERA", type: "escritorio", brand: "NACIONAL", model: "EJECUTIVO", serial: "S/N", user: "DALIA CACERES", floor: 2, condition: "BUENO", room: "Asesoría Legal / Supervisión", placed: true, x: 160, y: 120, rotation: 0, notes: "" },
+        { id: "ut_19", code: "746485500460", title: "SILLA GIRATORIA ERGONOMICA AZUL", type: "silla", brand: "ERGO", model: "PREMIUM", serial: "S/N", user: "DALIA CACERES", floor: 2, condition: "BUENO", room: "Asesoría Legal / Supervisión", placed: true, x: 180, y: 220, rotation: 0, notes: "" },
+        { id: "ut_20", code: "746405500120", title: "ARCHIVADOR DE METAL 4 GAVETAS", type: "archivador", brand: "NACIONAL", model: "GAVETERO 4G", serial: "S/N-4G-02", user: "DALIA CACERES", floor: 2, condition: "BUENO", room: "Asesoría Legal / Supervisión", placed: true, x: 380, y: 120, rotation: 0, notes: "Archivador de expedientes legales" },
+
+        // --- VICTORIA SERRANO (PISO 2 - ADMINISTRACIÓN) ---
+        { id: "ut_21", code: "740899990230", title: "CPU LENOVO THINKCENTRE M720S", type: "pc", brand: "LENOVO", model: "M720S", serial: "MJ07KLL2", user: "VICTORIA SERRANO", floor: 2, condition: "BUENO", room: "Administración / Personal", placed: true, x: 550, y: 150, rotation: 0, notes: "Puesto administración" },
+        { id: "ut_22", code: "740881890231", title: "MONITOR PLANO LENOVO 21.5", type: "monitor", brand: "LENOVO", model: "LI2215", serial: "V302KL89", user: "VICTORIA SERRANO", floor: 2, condition: "BUENO", room: "Administración / Personal", placed: true, x: 550, y: 110, rotation: 0, notes: "" },
+        { id: "ut_23", code: "740878500232", title: "TECLADO LENOVO USB ESPAÑOL", type: "teclado", brand: "LENOVO", model: "KU-0225", serial: "0994821", user: "VICTORIA SERRANO", floor: 2, condition: "BUENO", room: "Administración / Personal", placed: false, x: 0, y: 0, rotation: 0, notes: "" },
+        { id: "ut_24", code: "746433500370", title: "ESCRITORIO RECTANGULAR DE MELAMINA", type: "escritorio", brand: "NACIONAL", model: "1.40M", serial: "S/N", user: "VICTORIA SERRANO", floor: 2, condition: "BUENO", room: "Administración / Personal", placed: true, x: 530, y: 100, rotation: 0, notes: "" },
+        { id: "ut_25", code: "746485500470", title: "SILLA GIRATORIA DE TELA", type: "silla", brand: "ERGO", model: "CONFORT", serial: "S/N", user: "VICTORIA SERRANO", floor: 2, condition: "BUENO", room: "Administración / Personal", placed: true, x: 550, y: 220, rotation: 0, notes: "" },
+
+        // --- JUT MIGUEL CHAMBI (PISO 3 - DIRECCIÓN / JEFATURA) ---
+        { id: "ut_26", code: "740899990301", title: "COMPUTADORA PORTATIL LAPTOP LENOVO THINKPAD", type: "laptop", brand: "LENOVO", model: "THINKPAD T14 GEN 2", serial: "PF29X880", user: "JUT MIGUEL CHAMBI", floor: 3, condition: "BUENO", room: "Dirección General / JUT", placed: true, x: 220, y: 150, rotation: 0, notes: "Equipo asignado a Jefatura" },
+        { id: "ut_27", code: "740881890302", title: "MONITOR PLANO DELL 24 PULG IPS", type: "monitor", brand: "DELL", model: "P2419H", serial: "CN-088J8M-74261", user: "JUT MIGUEL CHAMBI", floor: 3, condition: "BUENO", room: "Dirección General / JUT", placed: true, x: 280, y: 140, rotation: 0, notes: "Monitor de alta resolución" },
+        { id: "ut_28", code: "746433500380", title: "ESCRITORIO EJECUTIVO DE MADERA CEDRO CON COLA", type: "escritorio", brand: "IMPORTADO", model: "PRESIDENCIAL", serial: "S/N", user: "JUT MIGUEL CHAMBI", floor: 3, condition: "BUENO", room: "Dirección General / JUT", placed: true, x: 200, y: 120, rotation: 0, notes: "Mobiliario principal JUT" },
+        { id: "ut_29", code: "746485500480", title: "SILLON GERENCIAL GIRATORIO DE CUERO NEGRO", type: "silla", brand: "TOP GEAR", model: "EXECUTIVE", serial: "S/N", user: "JUT MIGUEL CHAMBI", floor: 3, condition: "BUENO", room: "Dirección General / JUT", placed: true, x: 220, y: 230, rotation: 0, notes: "" },
+        { id: "ut_30", code: "746485500481", title: "SILLA FIJA CROMADA VISITA", type: "silla", brand: "NACIONAL", model: "INTERLOCUTOR", serial: "S/N-01", user: "JUT MIGUEL CHAMBI", floor: 3, condition: "BUENO", room: "Dirección General / JUT", placed: true, x: 330, y: 130, rotation: 0, notes: "" },
+
+        // --- MIRIAM PIPA (PISO 3 - COORDINACIÓN TÉCNICA) ---
+        { id: "ut_31", code: "740899990310", title: "CPU HP PRODESK 600 G4", type: "pc", brand: "HP", model: "PRODESK 600", serial: "MXL8312019", user: "MIRIAM PIPA", floor: 3, condition: "BUENO", room: "Coordinación Técnica", placed: true, x: 580, y: 140, rotation: 0, notes: "" },
+        { id: "ut_32", code: "740881890311", title: "MONITOR PLANO HP 20.7 PULG", type: "monitor", brand: "HP", model: "V214A", serial: "3CQ8120L7N", user: "MIRIAM PIPA", floor: 3, condition: "BUENO", room: "Coordinación Técnica", placed: true, x: 580, y: 100, rotation: 0, notes: "" },
+        { id: "ut_33", code: "740878500312", title: "TECLADO HP USB", type: "teclado", brand: "HP", model: "KU-1156", serial: "HP-330198", user: "MIRIAM PIPA", floor: 3, condition: "BUENO", room: "Coordinación Técnica", placed: false, x: 0, y: 0, rotation: 0, notes: "" },
+        { id: "ut_34", code: "746433500390", title: "ESCRITORIO EN L MELAMINA CEREZO", type: "escritorio", brand: "NACIONAL", model: "MODULAR 1.50M", serial: "S/N", user: "MIRIAM PIPA", floor: 3, condition: "BUENO", room: "Coordinación Técnica", placed: true, x: 560, y: 90, rotation: 0, notes: "" },
+        { id: "ut_35", code: "746485500490", title: "SILLA GIRATORIA ERGONOMICA", type: "silla", brand: "ERGO", model: "CONFORT-M", serial: "S/N", user: "MIRIAM PIPA", floor: 3, condition: "BUENO", room: "Coordinación Técnica", placed: true, x: 580, y: 210, rotation: 0, notes: "" },
+
+        // --- 6TO PISO - AUDITORIO INSTITUCIONAL & CAPACITACIONES ---
+        { id: "ut_36", code: "740877000601", title: "PROYECTOR MULTIMEDIA EPSON 3LCD", type: "proyector", brand: "EPSON", model: "POWERLITE E20", serial: "X8K9281902", user: "6TO PISO AUDITORIO", floor: 6, condition: "BUENO", room: "Auditorio Institucional", placed: true, x: 380, y: 120, rotation: 0, notes: "Montado a cielo raso o soporte" },
+        { id: "ut_37", code: "740899990602", title: "LAPTOP HP PARA PONENCIAS Y CONFERENCIAS", type: "laptop", brand: "HP", model: "PAVILION 15", serial: "5CD9182K21", user: "6TO PISO AUDITORIO", floor: 6, condition: "BUENO", room: "Auditorio Institucional", placed: true, x: 160, y: 130, rotation: 0, notes: "Podio de expositor" },
+        { id: "ut_38", code: "746433500610", title: "MESA DE CONFERENCIA OVALADA", type: "escritorio", brand: "NACIONAL", model: "DIRECTORIO 3M", serial: "S/N", user: "6TO PISO AUDITORIO", floor: 6, condition: "BUENO", room: "Auditorio Institucional", placed: true, x: 300, y: 220, rotation: 0, notes: "Mesa principal de expositores" },
+        { id: "ut_39", code: "746485500620", title: "SILLA FIJA APILABLE AUDITORIO (LOTE 01)", type: "silla", brand: "PLASVIDA", model: "ISO TAPIZADA", serial: "S/N-L1", user: "6TO PISO AUDITORIO", floor: 6, condition: "BUENO", room: "Auditorio Institucional", placed: true, x: 260, y: 350, rotation: 0, notes: "Fila 1 asistentes" },
+        { id: "ut_40", code: "746485500621", title: "SILLA FIJA APILABLE AUDITORIO (LOTE 02)", type: "silla", brand: "PLASVIDA", model: "ISO TAPIZADA", serial: "S/N-L2", user: "6TO PISO AUDITORIO", floor: 6, condition: "BUENO", room: "Auditorio Institucional", placed: true, x: 360, y: 350, rotation: 0, notes: "Fila 2 asistentes" },
+        { id: "ut_41", code: "746485500622", title: "SILLA FIJA APILABLE AUDITORIO (LOTE 03)", type: "silla", brand: "PLASVIDA", model: "ISO TAPIZADA", serial: "S/N-L3", user: "6TO PISO AUDITORIO", floor: 6, condition: "BUENO", room: "Auditorio Institucional", placed: true, x: 460, y: 350, rotation: 0, notes: "Fila 3 asistentes" },
+        { id: "ut_42", code: "746405500650", title: "ESTANTE METALICO DE ARCHIVO CENTRAL", type: "archivador", brand: "MODUMETAL", model: "PESADO", serial: "S/N-AC01", user: "6TO PISO AUDITORIO", floor: 6, condition: "BUENO", room: "Archivo Documentario Piso 6", placed: true, x: 740, y: 150, rotation: 0, notes: "Custodia de actas" }
+      ];
+    }
+
+    // Ambientes preconfigurados para los 4 pisos operativos
+    function getDefaultRooms() {
+      return {
+        1: [
+          { id: "r1_1", name: "Mesa de Partes / Atención al Usuario", x: 60, y: 60, width: 360, height: 280, color: "border-blue-500/60 bg-blue-950/20" },
+          { id: "r1_2", name: "Soporte TI / Redes", x: 460, y: 60, width: 320, height: 280, color: "border-emerald-500/60 bg-emerald-950/20" },
+          { id: "r1_3", name: "Almacén UTI", x: 460, y: 370, width: 320, height: 260, color: "border-amber-500/60 bg-amber-950/20" },
+          { id: "r1_4", name: "Hall Principal y Acceso", x: 60, y: 370, width: 360, height: 260, color: "border-slate-500/60 bg-slate-900/30" }
+        ],
+        2: [
+          { id: "r2_1", name: "Asesoría Legal / Supervisión", x: 80, y: 70, width: 380, height: 300, color: "border-purple-500/60 bg-purple-950/20" },
+          { id: "r2_2", name: "Administración / Personal", x: 500, y: 70, width: 380, height: 300, color: "border-sky-500/60 bg-sky-950/20" },
+          { id: "r2_3", name: "Sala de Espera y Pasadizo", x: 80, y: 400, width: 800, height: 220, color: "border-slate-600/60 bg-slate-900/30" }
+        ],
+        3: [
+          { id: "r3_1", name: "Dirección General / JUT", x: 80, y: 70, width: 420, height: 320, color: "border-yellow-500/60 bg-yellow-950/20" },
+          { id: "r3_2", name: "Coordinación Técnica", x: 530, y: 70, width: 380, height: 320, color: "border-teal-500/60 bg-teal-950/20" },
+          { id: "r3_3", name: "Sala de Sesiones y Acuerdos", x: 80, y: 420, width: 830, height: 220, color: "border-indigo-500/60 bg-indigo-950/20" }
+        ],
+        6: [
+          { id: "r6_1", name: "Auditorio Institucional", x: 70, y: 60, width: 620, height: 480, color: "border-indigo-500/60 bg-indigo-950/25" },
+          { id: "r6_2", name: "Archivo Documentario Piso 6", x: 720, y: 60, width: 320, height: 480, color: "border-amber-500/60 bg-amber-950/20" }
+        ]
+      };
+    }
+
+    // --- ESTADO GLOBAL ---
+    const STATE = {
+      currentFloor: 1,
+      assets: [],
+      rooms: {},
+      floors: DEFAULT_FLOORS.map(floor => ({ ...floor })),
+      building: { ...DEFAULT_BUILDING },
+      selectedWorker: "TODOS",
+      zoom: 1.0,
+      pan: { x: 50, y: 50 },
+      isPanning: false,
+      panStart: { x: 0, y: 0 },
+      snap: true,
+      gridStep: 10,
+      selectedAssetId: null,
+      selectedRoomId: null,
+      draggingItem: null,
+      dragOffset: { x: 0, y: 0 },
+      resizingRoom: null
+    };
+
+    // --- PERSISTENCIA COMPARTIDA EN EL SERVIDOR ---
+    async function leerEstadoServidor(url, options) {
+      const response = await fetch(url, options);
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || 'No se pudo guardar el inventario patrimonial.');
+      }
+      return result;
+    }
+
+    async function loadAppState() {
+      let result = await leerEstadoServidor(API_STATE_URL);
+      if (!result.state) {
+        STATE.assets = result.assets || [];
+        STATE.rooms = getDefaultRooms();
+        STATE.floors = DEFAULT_FLOORS.map(floor => ({ ...floor }));
+        STATE.building = { ...DEFAULT_BUILDING };
+        if (CAN_EDIT) {
+          result = await leerEstadoServidor(API_INITIALIZE_URL, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-CSRFToken': CSRF_TOKEN
+            },
+            body: JSON.stringify({
+              assets: STATE.assets,
+              rooms: STATE.rooms,
+              floors: STATE.floors,
+              building: STATE.building
+            })
+          });
+        }
+      }
+      STATE_VERSION = result.version;
+      if (result.state) {
+        STATE.assets = result.state.assets;
+        STATE.rooms = result.state.rooms;
+        STATE.floors = Array.isArray(result.state.floors) && result.state.floors.length
+          ? result.state.floors
+          : DEFAULT_FLOORS.map(floor => ({ ...floor }));
+        STATE.building = { ...DEFAULT_BUILDING, ...(result.state.building || {}) };
+      }
+      if (!STATE.floors.some(floor => floor.number === STATE.currentFloor)) {
+        STATE.currentFloor = STATE.floors[0].number;
+      }
+    }
+
+    function saveAppState() {
+      if (!CAN_EDIT || saveBlocked) return;
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => {
+        const snapshot = JSON.stringify({
+          assets: STATE.assets,
+          rooms: STATE.rooms,
+          floors: STATE.floors,
+          building: STATE.building
+        });
+        const snapshotAssets = JSON.parse(snapshot).assets;
+        saveQueue = saveQueue.then(async () => {
+          if (saveBlocked) return;
+          const result = await leerEstadoServidor(API_STATE_URL, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-CSRFToken': CSRF_TOKEN
+            },
+            body: JSON.stringify({ ...JSON.parse(snapshot), version: STATE_VERSION })
+          });
+          STATE_VERSION = result.version;
+          const assetIds = result.asset_ids || {};
+          const savedAssets = new Map(snapshotAssets.map(asset => [asset.id, asset]));
+          STATE.assets.forEach(asset => {
+            if (assetIds[asset.id]) asset.equipo_id = assetIds[asset.id];
+            const saved = savedAssets.get(asset.id);
+            if (
+              saved && saved.catalog_dirty &&
+              asset.code === saved.code &&
+              asset.title === saved.title &&
+              asset.brand === saved.brand &&
+              asset.model === saved.model &&
+              asset.serial === saved.serial &&
+              asset.condition === saved.condition &&
+              asset.notes === saved.notes
+            ) {
+              asset.catalog_dirty = false;
+            }
+          });
+          renderWorkerAssets();
+          renderFloorTabs();
+        }).catch(error => {
+          saveBlocked = true;
+          console.error('Error guardando bienes patrimoniales:', error);
+          showToast(
+            error.message || 'No se pudieron guardar los cambios. Recargue la página antes de continuar.',
+            'error'
+          );
+        });
+      }, 250);
+    }
+
+    function getFloorLabel(number) {
+      const floor = STATE.floors.find(item => item.number === Number(number));
+      return floor ? floor.label : `Piso ${number}`;
+    }
+
+    function renderFloorSelectors() {
+      const selectors = [
+        { id: 'editItemFloor' },
+        { id: 'newAssetFloor' },
+        { id: 'modalRoomFloor' },
+        { id: 'modalFloorFilter', all: true }
+      ];
+      selectors.forEach(({ id, all }) => {
+        const select = document.getElementById(id);
+        const selected = select.value;
+        select.innerHTML = '';
+        if (all) {
+          const option = document.createElement('option');
+          option.value = 'ALL';
+          option.textContent = 'Todos los pisos';
+          select.appendChild(option);
+        }
+        STATE.floors.forEach(floor => {
+          const option = document.createElement('option');
+          option.value = String(floor.number);
+          option.textContent = floor.label;
+          select.appendChild(option);
+        });
+        if ([...select.options].some(option => option.value === selected)) {
+          select.value = selected;
+        }
+      });
+    }
+
+    function renderBuilding() {
+      const perimeter = document.getElementById('buildingPerimeter');
+      perimeter.style.width = `${STATE.building.width}px`;
+      perimeter.style.height = `${STATE.building.height}px`;
+      document.getElementById('buildingBoundaryLabel').textContent =
+        `Límite Estructural ${STATE.building.name} (${STATE.building.widthMeters}m x ${STATE.building.heightMeters}m)`;
+      document.getElementById('buildingNorthLabel').textContent = STATE.building.northLabel;
+      document.getElementById('buildingResizeHandle').classList.toggle('hidden', !CAN_EDIT);
+    }
+
+    // --- MANEJO DE PISOS ---
+    function renderFloorTabs() {
+      const container = document.getElementById('floorTabsContainer');
+      container.innerHTML = '';
+
+      STATE.floors.forEach(({ number: floorNum, label }) => {
+        const isActive = STATE.currentFloor === floorNum;
+        const countOnFloor = STATE.assets.filter(a => a.floor === floorNum && a.placed).length;
+        const totalFloor = STATE.assets.filter(a => a.floor === floorNum).length;
+
+        const btn = document.createElement('button');
+        btn.className = `px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
+          isActive 
+            ? 'bg-blue-600 text-white shadow-lg shadow-blue-900/50 border border-blue-400' 
+            : 'bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700'
+        }`;
+        
+        btn.title = CAN_EDIT
+          ? `Doble clic para editar: ${label}`
+          : label;
+        btn.innerHTML = `
+          <span class="max-w-[200px] truncate">${escapeHtml(label)}</span>
+          <span class="px-1.5 py-0.2 rounded text-[10px] ${isActive ? 'bg-blue-800 text-blue-100' : 'bg-slate-900 text-slate-400'} font-mono" title="${countOnFloor} en plano de ${totalFloor} asignados">
+            ${countOnFloor}/${totalFloor}
+          </span>
+        `;
+
+        btn.addEventListener('click', () => switchFloor(floorNum));
+        btn.addEventListener('dblclick', event => {
+          event.preventDefault();
+          event.stopPropagation();
+          editFloorLabel(floorNum);
+        });
+        container.appendChild(btn);
+      });
+
+      document.getElementById('floorCountBadge').textContent = `PISOS: ${STATE.floors.length}`;
+      document.getElementById('inventoryScopeLabel').textContent =
+        `Inventario compartido con Préstamos / Mobiliario · ${STATE.floors.length} pisos configurados`;
+      document.getElementById('canvasFloorBadge').textContent = `NIVEL ${String(STATE.currentFloor).padStart(2, '0')}`;
+      document.getElementById('activeFloorTitle').textContent = getFloorLabel(STATE.currentFloor);
+      renderFloorSelectors();
+    }
+
+    function switchFloor(num) {
+      if (!STATE.floors.some(floor => floor.number === num)) return;
+      STATE.currentFloor = num;
+      closeInspector();
+      closeRoomInspector();
+      renderFloorTabs();
+      updateWorkerSelectOptions();
+      renderWorkerAssets();
+      renderScene();
+      showToast(`Cambiado a ${getFloorLabel(num)}`, 'info');
+    }
+
+    function setupFloorAndBuildingControls() {
+      document.getElementById('btnAddFloor').addEventListener('click', () => {
+        if (STATE.floors.length >= 50) {
+          showToast('Se alcanzó el máximo de 50 pisos configurables.', 'error');
+          return;
+        }
+        let nextNumber = 1;
+        while (STATE.floors.some(floor => floor.number === nextNumber) && nextNumber <= 100) nextNumber++;
+        if (nextNumber > 100) {
+          showToast('No hay números de piso disponibles.', 'error');
+          return;
+        }
+        const numberInput = prompt('Número del nuevo piso (1–100):', String(nextNumber));
+        if (numberInput === null) return;
+        const number = Number(numberInput);
+        if (
+          !Number.isInteger(number) || number < 1 || number > 100 ||
+          STATE.floors.some(floor => floor.number === number)
+        ) {
+          showToast('El número debe ser un entero disponible entre 1 y 100.', 'error');
+          return;
+        }
+        const label = prompt(`Etiqueta para Piso ${number}:`, `Piso ${number}`);
+        if (label === null) return;
+        const normalizedLabel = label.trim();
+        if (!normalizedLabel || normalizedLabel.length > 120) {
+          showToast('La etiqueta es obligatoria y admite hasta 120 caracteres.', 'error');
+          return;
+        }
+        STATE.floors.push({ number, label: normalizedLabel });
+        STATE.floors.sort((first, second) => first.number - second.number);
+        STATE.rooms[number] = STATE.rooms[number] || [];
+        saveAppState();
+        renderFloorTabs();
+        switchFloor(number);
+      });
+
+      document.getElementById('btnEditFloor').addEventListener('click', () => {
+        editFloorLabel(STATE.currentFloor);
+      });
+
+      document.getElementById('btnEditFloor').title =
+        'Editar etiqueta del piso actual (también puede hacer doble clic en cualquier piso)';
+
+      document.getElementById('btnEditBuilding').addEventListener('click', () => {
+        const name = prompt('Nombre del edificio:', STATE.building.name);
+        if (name === null) return;
+        const widthMeters = prompt('Ancho estructural en metros:', STATE.building.widthMeters);
+        if (widthMeters === null) return;
+        const heightMeters = prompt('Largo estructural en metros:', STATE.building.heightMeters);
+        if (heightMeters === null) return;
+        const northLabel = prompt('Etiqueta de orientación:', STATE.building.northLabel);
+        if (northLabel === null) return;
+        const normalizedName = name.trim();
+        const normalizedNorth = northLabel.trim();
+        const width = Number(widthMeters.replace(',', '.'));
+        const height = Number(heightMeters.replace(',', '.'));
+        if (
+          !normalizedName || normalizedName.length > 120 ||
+          !normalizedNorth || normalizedNorth.length > 40 ||
+          !Number.isFinite(width) || width < 1 || width > 10000 ||
+          !Number.isFinite(height) || height < 1 || height > 10000
+        ) {
+          showToast('Revisa el nombre, la orientación y las dimensiones (1–10000 m).', 'error');
+          return;
+        }
+        STATE.building = {
+          ...STATE.building,
+          name: normalizedName,
+          widthMeters: width,
+          heightMeters: height,
+          northLabel: normalizedNorth
+        };
+        renderBuilding();
+        saveAppState();
+      });
+
+      const handle = document.getElementById('buildingResizeHandle');
+      handle.addEventListener('mousedown', event => {
+        if (!CAN_EDIT) return;
+        event.preventDefault();
+        event.stopPropagation();
+        STATE.resizingBuilding = {
+          startX: event.clientX,
+          startY: event.clientY,
+          width: STATE.building.width,
+          height: STATE.building.height,
+          widthMeters: STATE.building.widthMeters,
+          heightMeters: STATE.building.heightMeters
+        };
+        window.addEventListener('mousemove', resizeBuildingOnMove);
+        window.addEventListener('mouseup', resizeBuildingOnEnd);
+      });
+    }
+
+    function editFloorLabel(number) {
+      if (!CAN_EDIT) {
+        showToast('No tiene permiso para editar las etiquetas de los pisos.', 'error');
+        return;
+      }
+      const floor = STATE.floors.find(item => item.number === number);
+      if (!floor) return;
+      const label = prompt(`Editar etiqueta del Piso ${floor.number}:`, floor.label);
+      if (label === null) return;
+      const normalizedLabel = label.trim();
+      if (!normalizedLabel || normalizedLabel.length > 120) {
+        showToast('La etiqueta es obligatoria y admite hasta 120 caracteres.', 'error');
+        return;
+      }
+      floor.label = normalizedLabel;
+      saveAppState();
+      renderFloorTabs();
+    }
+
+    function resizeBuildingOnMove(event) {
+      if (!STATE.resizingBuilding) return;
+      const start = STATE.resizingBuilding;
+      const minimum = getBuildingMinimumSize();
+      const width = Math.min(50000, Math.max(minimum.width, Math.round(
+        start.width + (event.clientX - start.startX) / STATE.zoom
+      )));
+      const height = Math.min(50000, Math.max(minimum.height, Math.round(
+        start.height + (event.clientY - start.startY) / STATE.zoom
+      )));
+      STATE.building.width = width;
+      STATE.building.height = height;
+      STATE.building.widthMeters = Math.round(start.widthMeters * width / start.width * 10) / 10;
+      STATE.building.heightMeters = Math.round(start.heightMeters * height / start.height * 10) / 10;
+      renderBuilding();
+    }
+
+    function resizeBuildingOnEnd() {
+      STATE.resizingBuilding = null;
+      window.removeEventListener('mousemove', resizeBuildingOnMove);
+      window.removeEventListener('mouseup', resizeBuildingOnEnd);
+      saveAppState();
+    }
+
+    function getBuildingMinimumSize() {
+      const rooms = Object.values(STATE.rooms).flat();
+      const placedAssets = STATE.assets.filter(asset => asset.placed);
+      return {
+        width: Math.max(
+          400,
+          ...rooms.map(room => room.x + room.width),
+          ...placedAssets.map(asset => asset.x + 60)
+        ),
+        height: Math.max(
+          300,
+          ...rooms.map(room => room.y + room.height),
+          ...placedAssets.map(asset => asset.y + 60)
+        )
+      };
+    }
+
+    // --- RESPONSABLES Y LISTADO LATERAL ---
+    function getUniqueWorkers() {
+      const workersMap = new Map();
+      STATE.assets.forEach(a => {
+        const name = (a.user || "SIN ASIGNAR").trim().toUpperCase();
+        if (!workersMap.has(name)) {
+          workersMap.set(name, { name: name, floor: a.floor, count: 0 });
+        }
+        workersMap.get(name).count++;
+      });
+      return Array.from(workersMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+    }
+
+    function updateWorkerSelectOptions() {
+      const select = document.getElementById('workerSelect');
+      const currentVal = select.value || STATE.selectedWorker;
+      select.innerHTML = '';
+
+      const allOption = document.createElement('option');
+      allOption.value = "TODOS";
+      allOption.textContent = "👥 [TODOS LOS RESPONSABLES]";
+      select.appendChild(allOption);
+
+      const workers = getUniqueWorkers();
+      workers.forEach(w => {
+        const opt = document.createElement('option');
+        opt.value = w.name;
+        opt.textContent = `${w.name} (Piso ${w.floor} - ${w.count} bienes)`;
+        select.appendChild(opt);
+      });
+
+      // Si existe Sandra Ampuero por defecto, seleccionarla en piso 1
+      if (STATE.currentFloor === 1 && !select.value && workers.some(w => w.name.includes("SANDRA AMPUERO"))) {
+        select.value = "SANDRA AMPUERO";
+      } else if (workers.some(w => w.name === currentVal)) {
+        select.value = currentVal;
+      } else {
+        select.value = "TODOS";
+      }
+
+      STATE.selectedWorker = select.value;
+      updateWorkerFloorHint();
+    }
+
+    function updateWorkerFloorHint() {
+      const hint = document.getElementById('workerFloorHint');
+      if (STATE.selectedWorker === "TODOS") {
+        hint.innerHTML = `<i class="fa-solid fa-layer-group"></i> Mostrando todos los bienes del Piso ${STATE.currentFloor}`;
+      } else {
+        const found = STATE.assets.find(a => a.user && a.user.trim().toUpperCase() === STATE.selectedWorker);
+        const floor = found ? found.floor : STATE.currentFloor;
+        hint.innerHTML = `<i class="fa-solid fa-user-check text-emerald-400"></i> ${STATE.selectedWorker} &bull; Piso ${floor}`;
+      }
+    }
+
+    function renderWorkerAssets() {
+      const container = document.getElementById('workerAssetsContainer');
+      container.innerHTML = '';
+
+      let list = STATE.assets;
+
+      if (STATE.selectedWorker !== "TODOS") {
+        list = list.filter(a => a.user && a.user.trim().toUpperCase() === STATE.selectedWorker);
+      } else {
+        // En vista "TODOS", mostrar solo los del piso actual para mantener claridad
+        list = list.filter(a => a.floor === STATE.currentFloor);
+      }
+
+      document.getElementById('assignedCountBadge').textContent = `${list.length} bienes`;
+
+      if (list.length === 0) {
+        container.innerHTML = `
+          <div class="p-6 text-center text-slate-500 text-xs">
+            <i class="fa-solid fa-box-open text-2xl mb-2 text-slate-600 block"></i>
+            No hay bienes asignados a este criterio.
+          </div>
+        `;
+        return;
+      }
+
+      list.forEach(asset => {
+        const card = createWorkerAssetCard(asset);
+        container.appendChild(card);
+      });
+    }
+
+    function createWorkerAssetCard(asset) {
+      const typeInfo = ASSET_TYPES[asset.type] || ASSET_TYPES['otro'];
+      const card = document.createElement('div');
+      
+      const isPlaced = asset.placed;
+      const isCurrentFloor = asset.floor === STATE.currentFloor;
+
+      card.className = `p-2.5 rounded-lg border text-xs transition relative group ${
+        isPlaced 
+          ? 'bg-slate-900/90 border-slate-700/80 hover:border-slate-500' 
+          : 'bg-blue-950/20 border-blue-600/40 hover:border-blue-400'
+      }`;
+
+      // Condition badge
+      let conditionBadge = 'bg-emerald-950 text-emerald-300 border-emerald-800';
+      if (asset.condition === 'REGULAR') conditionBadge = 'bg-amber-950 text-amber-300 border-amber-800';
+      if (asset.condition === 'MALO') conditionBadge = 'bg-red-950 text-red-300 border-red-800';
+
+      card.innerHTML = `
+        <div class="flex items-start justify-between gap-2 mb-1.5">
+          <div class="flex items-center gap-2">
+            <div class="w-7 h-7 rounded ${typeInfo.bg} ${typeInfo.color} flex items-center justify-center shrink-0 text-xs">
+              <i class="fa-solid ${typeInfo.icon}"></i>
+            </div>
+            <div>
+              <p class="font-bold text-slate-200 line-clamp-1 leading-tight" title="${escapeHtml(asset.title)}">${escapeHtml(asset.title)}</p>
+              <p class="text-[10px] text-yellow-400 font-mono font-bold">${escapeHtml(asset.code || 'S/C')}</p>
+            </div>
+          </div>
+          <span class="text-[9px] px-1.5 py-0.2 rounded border font-semibold ${conditionBadge}">
+            ${asset.condition || 'BUENO'}
+          </span>
+        </div>
+
+        <div class="text-[10px] text-slate-400 space-y-0.5 mb-2 font-mono">
+          <p class="truncate"><span class="text-slate-500">Marca:</span> ${escapeHtml(asset.brand || 'N/A')} | <span class="text-slate-500">Mod:</span> ${escapeHtml(asset.model || 'N/A')}</p>
+          <p class="truncate"><span class="text-slate-500">Serie:</span> ${escapeHtml(asset.serial || 'S/N')}</p>
+          ${STATE.selectedWorker === 'TODOS' ? `<p class="text-blue-300 truncate"><span class="text-slate-500">Resp:</span> ${escapeHtml(asset.user || '-')}</p>` : ''}
+        </div>
+
+        <!-- Action Buttons -->
+        <div class="flex items-center justify-between pt-1 border-t border-slate-800 text-[10px]">
+          ${isPlaced 
+            ? `<span class="text-emerald-400 font-semibold flex items-center gap-1">
+                 <i class="fa-solid fa-circle-check text-[9px]"></i> En plano (Piso ${asset.floor})
+               </span>`
+            : `<span class="text-yellow-400 font-medium flex items-center gap-1">
+                 <i class="fa-solid fa-clock text-[9px]"></i> Pendiente de ubicar
+               </span>`
+          }
+
+          <div class="flex items-center gap-1">
+            ${isPlaced 
+              ? `<button class="btn-locate px-2 py-1 bg-slate-800 hover:bg-blue-600 text-slate-200 hover:text-white rounded transition">
+                   <i class="fa-solid fa-crosshairs"></i> Ver
+                 </button>
+                 <button class="btn-unplace px-1.5 py-1 bg-slate-800 hover:bg-yellow-700 text-slate-400 hover:text-white rounded transition" title="Retirar del plano a pendientes">
+                   <i class="fa-solid fa-arrow-rotate-left"></i>
+                 </button>`
+              : `<button class="btn-place-quick px-2.5 py-1 bg-blue-600 hover:bg-blue-500 text-white font-medium rounded transition flex items-center gap-1">
+                   <i class="fa-solid fa-location-dot"></i> Ubicar
+                 </button>`
+            }
+          </div>
+        </div>
+      `;
+
+      // Event: Ubicar en plano
+      const btnPlace = card.querySelector('.btn-place-quick');
+      if (btnPlace) {
+        btnPlace.addEventListener('click', () => {
+          placeAssetOnCanvas(asset);
+        });
+      }
+
+      // Event: Localizar en plano
+      const btnLocate = card.querySelector('.btn-locate');
+      if (btnLocate) {
+        btnLocate.addEventListener('click', () => {
+          locateAssetInCanvas(asset);
+        });
+      }
+
+      // Event: Retirar del plano a pendientes
+      const btnUnplace = card.querySelector('.btn-unplace');
+      if (btnUnplace) {
+        btnUnplace.addEventListener('click', () => {
+          asset.placed = false;
+          saveAppState();
+          renderFloorTabs();
+          renderWorkerAssets();
+          renderScene();
+          showToast(`Bien ${asset.code} retirado a pendientes`);
+        });
+      }
+
+      return card;
+    }
+
+    // Ubicar activo en el centro de la pantalla del piso actual
+    function placeAssetOnCanvas(asset) {
+      if (asset.floor !== STATE.currentFloor) {
+        switchFloor(asset.floor);
+      }
+
+      // Buscar centro aproximado de la pantalla CAD
+      const maxX = Math.max(0, STATE.building.width - 60);
+      const maxY = Math.max(0, STATE.building.height - 60);
+      const x = snap(Math.min(maxX, 220 + Math.floor(Math.random() * 200)));
+      const y = snap(Math.min(maxY, 160 + Math.floor(Math.random() * 150)));
+
+      asset.placed = true;
+      asset.x = x;
+      asset.y = y;
+      asset.floor = STATE.currentFloor;
+      if (!asset.rotation) asset.rotation = 0;
+
+      // Auto-asignar ambiente si cae dentro
+      const currentRooms = STATE.rooms[STATE.currentFloor] || [];
+      const matched = currentRooms.find(r => x >= r.x && x <= (r.x + r.width) && y >= r.y && y <= (r.y + r.height));
+      if (matched) {
+        asset.room = matched.name;
+      }
+
+      saveAppState();
+      renderFloorTabs();
+      renderWorkerAssets();
+      renderScene();
+      selectAsset(asset.id);
+      showToast(`Activo ${asset.code} colocado en Plano (Piso ${asset.floor})`);
+    }
+
+    function locateAssetInCanvas(asset) {
+      if (asset.floor !== STATE.currentFloor) {
+        switchFloor(asset.floor);
+      }
+
+      setTimeout(() => {
+        STATE.zoom = 1.2;
+        STATE.pan.x = (window.innerWidth / 2) - (asset.x * STATE.zoom) - 150;
+        STATE.pan.y = (window.innerHeight / 2) - (asset.y * STATE.zoom) - 100;
+        updateSceneTransform();
+        selectAsset(asset.id);
+
+        const el = document.getElementById(asset.id);
+        if (el) {
+          el.classList.add('ring-4', 'ring-yellow-400', 'animate-pulse');
+          setTimeout(() => el.classList.remove('ring-4', 'ring-yellow-400', 'animate-pulse'), 2000);
+        }
+      }, 80);
+    }
+
+    // --- RENDERIZADO DEL LIENZO CAD ---
+    function renderScene() {
+      const currentRooms = STATE.rooms[STATE.currentFloor] || [];
+      const placedAssets = STATE.assets.filter(a => a.floor === STATE.currentFloor && a.placed);
+
+      const roomsLayer = document.getElementById('roomsLayer');
+      const assetsLayer = document.getElementById('assetsLayer');
+
+      roomsLayer.innerHTML = '';
+      assetsLayer.innerHTML = '';
+
+      // 1. Ambientes
+      currentRooms.forEach(room => {
+        const el = createRoomDOM(room);
+        roomsLayer.appendChild(el);
+      });
+
+      // 2. Bienes
+      placedAssets.forEach(asset => {
+        const el = createAssetDOM(asset);
+        assetsLayer.appendChild(el);
+      });
+    }
+
+    function createRoomDOM(room) {
+      const el = document.createElement('div');
+      const isSelected = STATE.selectedRoomId === room.id;
+
+      const assetsInRoom = STATE.assets.filter(a => a.floor === STATE.currentFloor && a.placed && a.room === room.name);
+
+      el.id = room.id;
+      el.className = `absolute rounded-xl border-2 border-dashed ${room.color || 'border-blue-500/60 bg-blue-950/20'} backdrop-blur-[1px] cursor-move transition-shadow ${
+        isSelected ? 'ring-2 ring-yellow-400 border-yellow-400 shadow-2xl z-10' : 'hover:border-blue-400 z-0'
+      }`;
+      el.style.left = `${room.x}px`;
+      el.style.top = `${room.y}px`;
+      el.style.width = `${room.width}px`;
+      el.style.height = `${room.height}px`;
+
+      el.innerHTML = `
+        <div class="p-2 flex items-start justify-between pointer-events-none">
+          <div class="bg-slate-900/90 border border-slate-700/80 px-2.5 py-1 rounded-md text-[11px] font-bold text-slate-100 tracking-wide flex items-center gap-1.5 shadow pointer-events-auto">
+            <i class="fa-solid fa-tag text-yellow-400 text-[10px]"></i>
+            <span class="room-title-text">${escapeHtml(room.name)}</span>
+            <span class="text-[9px] bg-slate-800 text-slate-400 px-1 py-0.2 rounded font-mono ml-1" title="Bienes dentro">${assetsInRoom.length}</span>
+          </div>
+
+          <!-- Room Action Badges (Edit / Delete) -->
+          <div class="flex items-center gap-1 pointer-events-auto bg-slate-900/90 border border-slate-700/80 rounded-md p-0.5 shadow">
+            <button class="btn-edit-room-badge w-6 h-6 rounded hover:bg-indigo-600 text-slate-300 hover:text-white flex items-center justify-center transition" title="Editar etiqueta / color">
+              <i class="fa-solid fa-pen text-[10px]"></i>
+            </button>
+            <button class="btn-delete-room-badge w-6 h-6 rounded hover:bg-red-600 text-slate-300 hover:text-white flex items-center justify-center transition" title="Eliminar este ambiente">
+              <i class="fa-solid fa-trash-can text-[10px]"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Dimensión inferior -->
+        <div class="absolute bottom-1.5 left-2 pointer-events-none text-[9px] font-mono text-slate-500 bg-slate-950/80 px-1.5 py-0.2 rounded border border-slate-800">
+          ${room.width} x ${room.height}px
+        </div>
+
+        <!-- Resize Corner Handle -->
+        <div class="resize-handle absolute -bottom-2 -right-2 w-5 h-5 rounded-full bg-indigo-500 hover:bg-indigo-400 border-2 border-white cursor-se-resize shadow-lg flex items-center justify-center z-20 pointer-events-auto" title="Arrastrar para redimensionar oficina">
+          <div class="w-1.5 h-1.5 bg-white rounded-full"></div>
+        </div>
+      `;
+
+      // Evento: Editar etiqueta rápido
+      el.querySelector('.btn-edit-room-badge').addEventListener('click', (e) => {
+        e.stopPropagation();
+        openRoomInspector(room);
+      });
+
+      // Evento: Eliminar ambiente
+      el.querySelector('.btn-delete-room-badge').addEventListener('click', (e) => {
+        e.stopPropagation();
+        deleteRoomById(room.id);
+      });
+
+      el.addEventListener('mousedown', (e) => {
+        if (e.target.closest('.resize-handle')) {
+          e.stopPropagation();
+          startResizeRoom(e, room);
+          return;
+        }
+        if (e.target.closest('.btn-edit-room-badge') || e.target.closest('.btn-delete-room-badge')) {
+          return;
+        }
+        e.stopPropagation();
+        selectRoom(room.id);
+        startDrag(e, room, 'room');
+      });
+
+      el.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        openRoomInspector(room);
+      });
+
+      return el;
+    }
+
+    function createAssetDOM(asset) {
+      const typeInfo = ASSET_TYPES[asset.type] || ASSET_TYPES['otro'];
+      const isSelected = STATE.selectedAssetId === asset.id;
+      const rotation = asset.rotation || 0;
+
+      const el = document.createElement('div');
+      el.id = asset.id;
+      el.className = `cad-element absolute cursor-grab active:cursor-grabbing p-1.5 rounded-lg border flex flex-col items-center justify-center shadow-lg ${typeInfo.bg} ${typeInfo.border} ${
+        isSelected ? 'ring-2 ring-yellow-400 scale-105 z-30 shadow-yellow-500/40' : 'z-20 hover:scale-105'
+      }`;
+      el.style.left = `${asset.x}px`;
+      el.style.top = `${asset.y}px`;
+      el.style.minWidth = '50px';
+      el.style.minHeight = '50px';
+      el.style.transform = `rotate(${rotation}deg)`;
+
+      let statusDot = 'bg-emerald-400';
+      if (asset.condition === 'REGULAR') statusDot = 'bg-amber-400';
+      if (asset.condition === 'MALO') statusDot = 'bg-red-500';
+
+      el.innerHTML = `
+        <div class="relative flex items-center justify-center">
+          <i class="fa-solid ${typeInfo.icon} text-base ${typeInfo.color}"></i>
+          <span class="absolute -top-1 -right-1 w-2 h-2 rounded-full ${statusDot} border border-slate-900"></span>
+        </div>
+        <div class="mt-1 text-[8px] font-mono font-bold bg-slate-950/90 text-yellow-300 px-1 rounded border border-slate-800 text-center truncate max-w-[85px]">
+          ${escapeHtml(asset.code ? asset.code.slice(-6) : 'S/C')}
+        </div>
+      `;
+
+      el.title = `${asset.title}\nCód: ${asset.code}\nResp: ${asset.user || 'Sin asignar'}\nEstado: ${asset.condition}`;
+
+      el.addEventListener('mousedown', (e) => {
+        e.stopPropagation();
+        selectAsset(asset.id);
+        startDrag(e, asset, 'asset');
+      });
+
+      return el;
+    }
+
+    // --- SELECCIÓN Y PANEL INSPECTOR ---
+    function selectAsset(id) {
+      STATE.selectedAssetId = id;
+      STATE.selectedRoomId = null;
+      closeRoomInspector();
+
+      const asset = STATE.assets.find(a => a.id === id);
+      if (!asset) return;
+
+      const panel = document.getElementById('inspectorPanel');
+      const typeInfo = ASSET_TYPES[asset.type] || ASSET_TYPES['otro'];
+
+      document.getElementById('inspectorTypeIcon').innerHTML = `<i class="fa-solid ${typeInfo.icon} ${typeInfo.color}"></i>`;
+      document.getElementById('inspectorHeaderTitle').textContent = asset.title || 'Detalle del Bien';
+      document.getElementById('inspectorSubTitle').textContent = `UT Apurímac | Piso ${asset.floor}`;
+
+      const conditionSelect = document.getElementById('editItemCondition');
+      conditionSelect.querySelectorAll('[data-catalog-condition]').forEach(option => option.remove());
+      const condition = asset.condition || 'BUENO';
+      if (![...conditionSelect.options].some(option => option.value === condition)) {
+        const option = document.createElement('option');
+        option.value = condition;
+        option.textContent = condition;
+        option.dataset.catalogCondition = 'true';
+        conditionSelect.appendChild(option);
+      }
+      conditionSelect.value = condition;
+      document.getElementById('editItemCode').value = asset.code || '';
+      document.getElementById('editItemTitle').value = asset.title || '';
+      document.getElementById('editItemBrand').value = asset.brand || '';
+      document.getElementById('editItemModel').value = asset.model || '';
+      document.getElementById('editItemSerial').value = asset.serial || '';
+      document.getElementById('editItemUser').value = asset.user || '';
+      document.getElementById('editItemRoom').value = asset.room || '';
+      document.getElementById('editItemFloor').value = String(asset.floor || STATE.currentFloor);
+      document.getElementById('editItemNotes').value = asset.notes || '';
+
+      document.getElementById('editItemCoords').textContent = `X: ${asset.x}px | Y: ${asset.y}px`;
+      document.getElementById('editItemRotation').textContent = `${asset.rotation || 0}°`;
+
+      panel.classList.remove('translate-x-full');
+      renderScene();
+    }
+
+    function selectRoom(id) {
+      STATE.selectedRoomId = id;
+      STATE.selectedAssetId = null;
+      closeInspector();
+
+      const rooms = STATE.rooms[STATE.currentFloor] || [];
+      const room = rooms.find(r => r.id === id);
+      if (room) {
+        openRoomInspector(room);
+      }
+      renderScene();
+    }
+
+    function openRoomInspector(room) {
+      STATE.selectedRoomId = room.id;
+      const panel = document.getElementById('roomInspectorPanel');
+      document.getElementById('roomInspectorHeaderTitle').textContent = room.name;
+      document.getElementById('roomInspectorSubTitle').textContent = `Piso ${STATE.currentFloor} | UT Apurímac`;
+
+      document.getElementById('editRoomName').value = room.name;
+      document.getElementById('editRoomColor').value = room.color || "border-blue-500/60 bg-blue-950/20";
+      document.getElementById('editRoomWidth').value = room.width;
+      document.getElementById('editRoomHeight').value = room.height;
+
+      // Cargar lista de activos situados en el ambiente
+      const assetsInRoom = STATE.assets.filter(a => a.floor === STATE.currentFloor && a.placed && a.room === room.name);
+      document.getElementById('roomAssetCountBadge').textContent = `${assetsInRoom.length} activos`;
+
+      const summary = document.getElementById('roomAssetsSummary');
+      summary.innerHTML = '';
+      if (assetsInRoom.length === 0) {
+        summary.innerHTML = `<span class="text-slate-500 italic">No hay bienes ubicados dentro de este perímetro.</span>`;
+      } else {
+        assetsInRoom.forEach(a => {
+          const item = document.createElement('div');
+          item.className = 'bg-slate-900 p-1.5 rounded border border-slate-800 flex items-center justify-between';
+          item.innerHTML = `
+            <div class="truncate mr-2">
+              <span class="font-bold text-yellow-400 font-mono text-[10px]">${escapeHtml(a.code)}</span>
+              <span class="text-slate-200 ml-1">${escapeHtml(a.title)}</span>
+            </div>
+            <span class="text-[9px] text-slate-400 shrink-0 font-mono">${escapeHtml(a.user || '')}</span>
+          `;
+          summary.appendChild(item);
+        });
+      }
+
+      panel.classList.remove('translate-x-full');
+    }
+
+    function closeRoomInspector() {
+      document.getElementById('roomInspectorPanel').classList.add('translate-x-full');
+      STATE.selectedRoomId = null;
+      renderScene();
+    }
+
+    function saveSelectedRoomDetails() {
+      if (!STATE.selectedRoomId) return;
+      const rooms = STATE.rooms[STATE.currentFloor] || [];
+      const room = rooms.find(r => r.id === STATE.selectedRoomId);
+      if (!room) return;
+
+      const newName = document.getElementById('editRoomName').value.trim();
+      if (!newName) {
+        showToast('El nombre o etiqueta del ambiente es obligatorio', 'error');
+        return;
+      }
+
+      const oldName = room.name;
+      room.name = newName;
+      room.color = document.getElementById('editRoomColor').value;
+      room.width = Math.min(
+        Math.max(120, STATE.building.width - room.x),
+        snap(parseInt(document.getElementById('editRoomWidth').value, 10) || room.width)
+      );
+      room.height = Math.min(
+        Math.max(80, STATE.building.height - room.y),
+        snap(parseInt(document.getElementById('editRoomHeight').value, 10) || room.height)
+      );
+
+      // Si el nombre cambió, actualizar los bienes que estaban asignados a ese ambiente
+      if (oldName !== newName) {
+        STATE.assets.forEach(a => {
+          if (a.floor === STATE.currentFloor && a.room === oldName) {
+            a.room = newName;
+          }
+        });
+      }
+
+      saveAppState();
+      renderScene();
+      renderWorkerAssets();
+      showToast(`Ambiente '${newName}' guardado exitosamente`);
+    }
+
+    function deleteRoomById(roomId) {
+      const rooms = STATE.rooms[STATE.currentFloor] || [];
+      const room = rooms.find(r => r.id === roomId);
+      if (!room) return;
+
+      if (confirm(`¿Eliminar el ambiente "${room.name}" del Piso ${STATE.currentFloor}?`)) {
+        STATE.rooms[STATE.currentFloor] = rooms.filter(r => r.id !== roomId);
+        if (STATE.selectedRoomId === roomId) {
+          closeRoomInspector();
+        }
+        saveAppState();
+        renderScene();
+        showToast(`Ambiente '${room.name}' eliminado`);
+      }
+    }
+
+    function closeInspector() {
+      document.getElementById('inspectorPanel').classList.add('translate-x-full');
+      STATE.selectedAssetId = null;
+      renderScene();
+    }
+
+    function saveSelectedItemDetails() {
+      if (!STATE.selectedAssetId) return;
+      const asset = STATE.assets.find(a => a.id === STATE.selectedAssetId);
+      if (!asset) return;
+
+      const newCode = document.getElementById('editItemCode').value.trim();
+      if (!newCode) {
+        showToast('El código patrimonial es requerido', 'error');
+        return;
+      }
+
+      asset.condition = document.getElementById('editItemCondition').value;
+      asset.code = newCode;
+      asset.title = document.getElementById('editItemTitle').value.trim();
+      asset.brand = document.getElementById('editItemBrand').value.trim();
+      asset.model = document.getElementById('editItemModel').value.trim();
+      asset.serial = document.getElementById('editItemSerial').value.trim();
+      asset.room = document.getElementById('editItemRoom').value.trim();
+      asset.notes = document.getElementById('editItemNotes').value.trim();
+      if (CAN_EDIT_CATALOG) asset.catalog_dirty = true;
+
+      const newFloor = parseInt(document.getElementById('editItemFloor').value, 10);
+      if (asset.floor !== newFloor) {
+        asset.floor = newFloor;
+      }
+
+      saveAppState();
+      updateWorkerSelectOptions();
+      renderWorkerAssets();
+      renderScene();
+      showToast('Ficha patrimonial actualizada');
+    }
+
+    function removeAssetFromCanvas() {
+      if (!STATE.selectedAssetId) return;
+      const asset = STATE.assets.find(a => a.id === STATE.selectedAssetId);
+      if (!asset) return;
+
+      asset.placed = false;
+      closeInspector();
+      saveAppState();
+      renderFloorTabs();
+      renderWorkerAssets();
+      renderScene();
+      showToast(`Bien ${asset.code} regresó a la lista de pendientes`);
+    }
+
+    function deleteAssetPermanently() {
+      if (!STATE.selectedAssetId) return;
+      const asset = STATE.assets.find(a => a.id === STATE.selectedAssetId);
+      if (!asset) return;
+
+      if (asset.equipo_id) {
+        showToast('Las bajas del inventario se gestionan desde Mobiliario y Bienes Patrimoniales.', 'info');
+        return;
+      }
+
+      if (confirm(`¿Eliminar definitivamente el bien ${asset.code} (${asset.title}) de la base de datos?`)) {
+        STATE.assets = STATE.assets.filter(a => a.id !== STATE.selectedAssetId);
+        closeInspector();
+        saveAppState();
+        renderFloorTabs();
+        updateWorkerSelectOptions();
+        renderWorkerAssets();
+        renderScene();
+        showToast('Bien eliminado del inventario');
+      }
+    }
+
+    function rotateSelectedAsset(degrees) {
+      if (!STATE.selectedAssetId) return;
+      const asset = STATE.assets.find(a => a.id === STATE.selectedAssetId);
+      if (!asset) return;
+
+      asset.rotation = ((asset.rotation || 0) + degrees + 360) % 360;
+      document.getElementById('editItemRotation').textContent = `${asset.rotation}°`;
+      
+      const el = document.getElementById(asset.id);
+      if (el) {
+        el.style.transform = `rotate(${asset.rotation}deg)`;
+      }
+      saveAppState();
+    }
+
+    // --- ARRASTRE Y REDIMENSIÓN DE ELEMENTOS ---
+    function snap(val) {
+      if (!STATE.snap) return val;
+      return Math.round(val / STATE.gridStep) * STATE.gridStep;
+    }
+
+    function startDrag(e, item, type) {
+      STATE.draggingItem = item;
+      STATE.draggingType = type;
+
+      const sceneRect = document.getElementById('cadScene').getBoundingClientRect();
+      const mouseX = (e.clientX - sceneRect.left) / STATE.zoom;
+      const mouseY = (e.clientY - sceneRect.top) / STATE.zoom;
+
+      STATE.dragOffset.x = mouseX - item.x;
+      STATE.dragOffset.y = mouseY - item.y;
+
+      window.addEventListener('mousemove', onDragMove);
+      window.addEventListener('mouseup', onDragEnd);
+    }
+
+    function onDragMove(e) {
+      if (!STATE.draggingItem) return;
+
+      const sceneRect = document.getElementById('cadScene').getBoundingClientRect();
+      const mouseX = (e.clientX - sceneRect.left) / STATE.zoom;
+      const mouseY = (e.clientY - sceneRect.top) / STATE.zoom;
+
+      let newX = snap(mouseX - STATE.dragOffset.x);
+      let newY = snap(mouseY - STATE.dragOffset.y);
+
+      const dom = document.getElementById(STATE.draggingItem.id);
+      const itemWidth = dom ? dom.offsetWidth : 0;
+      const itemHeight = dom ? dom.offsetHeight : 0;
+      newX = Math.max(0, Math.min(STATE.building.width - itemWidth, newX));
+      newY = Math.max(0, Math.min(STATE.building.height - itemHeight, newY));
+
+      STATE.draggingItem.x = newX;
+      STATE.draggingItem.y = newY;
+
+      if (dom) {
+        dom.style.left = `${newX}px`;
+        dom.style.top = `${newY}px`;
+      }
+
+      if (STATE.draggingType === 'asset' && STATE.selectedAssetId === STATE.draggingItem.id) {
+        document.getElementById('editItemCoords').textContent = `X: ${newX}px | Y: ${newY}px`;
+      }
+    }
+
+    function onDragEnd() {
+      if (STATE.draggingItem && STATE.draggingType === 'asset') {
+        // Detección de oficina
+        const rooms = STATE.rooms[STATE.currentFloor] || [];
+        const matched = rooms.find(r => 
+          STATE.draggingItem.x >= r.x && 
+          STATE.draggingItem.x <= (r.x + r.width) && 
+          STATE.draggingItem.y >= r.y && 
+          STATE.draggingItem.y <= (r.y + r.height)
+        );
+        if (matched) {
+          STATE.draggingItem.room = matched.name;
+          if (STATE.selectedAssetId === STATE.draggingItem.id) {
+            document.getElementById('editItemRoom').value = matched.name;
+          }
+        }
+      }
+
+      STATE.draggingItem = null;
+      STATE.draggingType = null;
+      window.removeEventListener('mousemove', onDragMove);
+      window.removeEventListener('mouseup', onDragEnd);
+      saveAppState();
+    }
+
+    function startResizeRoom(e, room) {
+      STATE.resizingRoom = room;
+      STATE.resizeStart = {
+        w: room.width,
+        h: room.height,
+        x: e.clientX,
+        y: e.clientY
+      };
+
+      window.addEventListener('mousemove', onResizeMove);
+      window.addEventListener('mouseup', onResizeEnd);
+    }
+
+    function onResizeMove(e) {
+      if (!STATE.resizingRoom) return;
+
+      const dx = (e.clientX - STATE.resizeStart.x) / STATE.zoom;
+      const dy = (e.clientY - STATE.resizeStart.y) / STATE.zoom;
+
+      const maxWidth = Math.max(120, Math.floor(
+        (STATE.building.width - STATE.resizingRoom.x) / STATE.gridStep
+      ) * STATE.gridStep);
+      const maxHeight = Math.max(80, Math.floor(
+        (STATE.building.height - STATE.resizingRoom.y) / STATE.gridStep
+      ) * STATE.gridStep);
+      STATE.resizingRoom.width = snap(Math.min(maxWidth, Math.max(120, STATE.resizeStart.w + dx)));
+      STATE.resizingRoom.height = snap(Math.min(maxHeight, Math.max(80, STATE.resizeStart.h + dy)));
+
+      const dom = document.getElementById(STATE.resizingRoom.id);
+      if (dom) {
+        dom.style.width = `${STATE.resizingRoom.width}px`;
+        dom.style.height = `${STATE.resizingRoom.height}px`;
+      }
+    }
+
+    function onResizeEnd() {
+      STATE.resizingRoom = null;
+      window.removeEventListener('mousemove', onResizeMove);
+      window.removeEventListener('mouseup', onResizeEnd);
+      saveAppState();
+      renderScene();
+    }
+
+    // --- VIEWPORT: PAN Y ZOOM ---
+    function updateSceneTransform() {
+      const scene = document.getElementById('cadScene');
+      scene.style.transform = `translate(${STATE.pan.x}px, ${STATE.pan.y}px) scale(${STATE.zoom})`;
+      document.getElementById('zoomLevelDisplay').textContent = `${Math.round(STATE.zoom * 100)}%`;
+    }
+
+    function initViewport() {
+      const container = document.getElementById('viewportContainer');
+
+      container.addEventListener('mousedown', (e) => {
+        if (e.target === container || e.target.id === 'buildingPerimeter' || e.target.id === 'cadScene' || e.target.id === 'roomsLayer') {
+          STATE.isPanning = true;
+          STATE.panStart.x = e.clientX - STATE.pan.x;
+          STATE.panStart.y = e.clientY - STATE.pan.y;
+          closeInspector();
+          closeRoomInspector();
+        }
+      });
+
+      window.addEventListener('mousemove', (e) => {
+        if (!STATE.isPanning) return;
+        STATE.pan.x = e.clientX - STATE.panStart.x;
+        STATE.pan.y = e.clientY - STATE.panStart.y;
+        updateSceneTransform();
+      });
+
+      window.addEventListener('mouseup', () => {
+        STATE.isPanning = false;
+      });
+
+      // Zoom con rueda del ratón
+      container.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const zoomDelta = e.deltaY < 0 ? 0.08 : -0.08;
+        const newZoom = Math.min(2.5, Math.max(0.4, STATE.zoom + zoomDelta));
+        STATE.zoom = parseFloat(newZoom.toFixed(2));
+        updateSceneTransform();
+      }, { passive: false });
+
+      // Botones de Zoom
+      document.getElementById('btnZoomIn').addEventListener('click', () => {
+        STATE.zoom = Math.min(2.5, parseFloat((STATE.zoom + 0.15).toFixed(2)));
+        updateSceneTransform();
+      });
+
+      document.getElementById('btnZoomOut').addEventListener('click', () => {
+        STATE.zoom = Math.max(0.4, parseFloat((STATE.zoom - 0.15).toFixed(2)));
+        updateSceneTransform();
+      });
+
+      document.getElementById('btnResetView').addEventListener('click', () => {
+        STATE.zoom = 1.0;
+        STATE.pan = { x: 50, y: 40 };
+        updateSceneTransform();
+      });
+
+      // Toggle Snap to grid
+      const btnSnap = document.getElementById('btnToggleSnap');
+      btnSnap.addEventListener('click', () => {
+        STATE.snap = !STATE.snap;
+        if (STATE.snap) {
+          btnSnap.className = 'px-2 h-7 rounded hover:bg-slate-800 flex items-center gap-1 text-[11px] transition text-blue-400';
+          btnSnap.innerHTML = '<i class="fa-solid fa-border-all"></i> Snap 10px';
+          showToast('Ajuste magnético activado (10px)');
+        } else {
+          btnSnap.className = 'px-2 h-7 rounded hover:bg-slate-800 flex items-center gap-1 text-[11px] transition text-slate-500';
+          btnSnap.innerHTML = '<i class="fa-solid fa-border-none"></i> Libre';
+          showToast('Ajuste magnético desactivado');
+        }
+      });
+    }
+
+    // --- GESTIÓN DE AMBIENTES (MODALES Y ACCIONES) ---
+    function setupRoomManagement() {
+      const roomModal = document.getElementById('roomModal');
+      const roomForm = document.getElementById('roomForm');
+      const roomsListModal = document.getElementById('roomsListModal');
+
+      // Botón superior "+ Nuevo Ambiente"
+      document.getElementById('btnOpenNewRoomModal').addEventListener('click', () => {
+        openCreateRoomModal();
+      });
+
+      // Botón lateral "+ Ambiente / Oficina"
+      document.getElementById('btnAddOfficeQuick').addEventListener('click', () => {
+        openCreateRoomModal();
+      });
+
+      // Botón modal cancelar / cerrar
+      document.getElementById('btnCloseRoomModal').addEventListener('click', () => {
+        roomModal.classList.add('hidden');
+      });
+      document.getElementById('btnCancelRoomModal').addEventListener('click', () => {
+        roomModal.classList.add('hidden');
+      });
+
+      // Guardar nuevo ambiente desde Modal
+      roomForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const name = document.getElementById('modalRoomName').value.trim();
+        const floor = parseInt(document.getElementById('modalRoomFloor').value, 10);
+        const color = document.getElementById('modalRoomColor').value;
+        const width = snap(parseInt(document.getElementById('modalRoomWidth').value, 10) || 340);
+        const height = snap(parseInt(document.getElementById('modalRoomHeight').value, 10) || 260);
+
+        if (!name) return;
+
+        if (!STATE.rooms[floor]) {
+          STATE.rooms[floor] = [];
+        }
+
+        const count = STATE.rooms[floor].length;
+        const newRoom = {
+          id: `room_${Date.now()}`,
+          name: name,
+          x: snap(Math.min(
+            Math.max(0, STATE.building.width - width),
+            80 + (count * 40) % 360
+          )),
+          y: snap(Math.min(
+            Math.max(0, STATE.building.height - height),
+            80 + (count * 30) % 240
+          )),
+          width: width,
+          height: height,
+          color: color
+        };
+
+        STATE.rooms[floor].push(newRoom);
+        saveAppState();
+        roomModal.classList.add('hidden');
+
+        if (STATE.currentFloor !== floor) {
+          switchFloor(floor);
+        } else {
+          renderScene();
+        }
+
+        selectRoom(newRoom.id);
+        showToast(`Ambiente '${name}' agregado al Piso ${floor}`);
+      });
+
+      // Modal de lista de ambientes
+      document.getElementById('btnManageRoomsList').addEventListener('click', openRoomsListModal);
+      document.getElementById('btnCloseRoomsListModal').addEventListener('click', () => {
+        roomsListModal.classList.add('hidden');
+      });
+      document.getElementById('btnCreateRoomFromList').addEventListener('click', () => {
+        roomsListModal.classList.add('hidden');
+        openCreateRoomModal();
+      });
+
+      // Inspector lateral de ambientes
+      document.getElementById('btnCloseRoomInspector').addEventListener('click', closeRoomInspector);
+      document.getElementById('btnSaveRoomDetails').addEventListener('click', saveSelectedRoomDetails);
+      document.getElementById('btnDeleteRoom').addEventListener('click', () => {
+        if (STATE.selectedRoomId) {
+          deleteRoomById(STATE.selectedRoomId);
+        }
+      });
+    }
+
+    function openCreateRoomModal() {
+      const roomModal = document.getElementById('roomModal');
+      document.getElementById('roomForm').reset();
+      document.getElementById('modalRoomFloor').value = String(STATE.currentFloor);
+      document.getElementById('modalRoomWidth').value = "340";
+      document.getElementById('modalRoomHeight').value = "260";
+      document.getElementById('modalRoomName').value = "";
+      roomModal.classList.remove('hidden');
+    }
+
+    function openRoomsListModal() {
+      const modal = document.getElementById('roomsListModal');
+      const container = document.getElementById('roomsListContainer');
+      document.getElementById('roomsListModalTitle').textContent = `Ambientes Registrados en el Piso ${STATE.currentFloor}`;
+
+      container.innerHTML = '';
+      const currentRooms = STATE.rooms[STATE.currentFloor] || [];
+
+      if (currentRooms.length === 0) {
+        container.innerHTML = `
+          <div class="p-6 text-center text-slate-500 text-xs">
+            No hay ambientes registrados en el Piso ${STATE.currentFloor}.
+          </div>
+        `;
+      } else {
+        currentRooms.forEach((r, idx) => {
+          const assetsCount = STATE.assets.filter(a => a.floor === STATE.currentFloor && a.placed && a.room === r.name).length;
+          const row = document.createElement('div');
+          row.className = "bg-slate-950 p-3 rounded-lg border border-slate-800 flex items-center justify-between gap-3 text-xs";
+          row.innerHTML = `
+            <div class="flex items-center gap-3">
+              <span class="w-6 h-6 rounded bg-slate-800 text-slate-400 font-mono flex items-center justify-center text-[10px]">${idx + 1}</span>
+              <div>
+                <p class="font-bold text-yellow-300">${escapeHtml(r.name)}</p>
+                <p class="text-[10px] text-slate-500 font-mono">Dimensiones: ${r.width}x${r.height}px &bull; ${assetsCount} bienes ubicados</p>
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button class="btn-list-edit px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded text-xs flex items-center gap-1 transition">
+                <i class="fa-solid fa-pen"></i> Editar
+              </button>
+              <button class="btn-list-del px-2 py-1 bg-red-950/60 hover:bg-red-800 text-red-300 hover:text-white rounded text-xs transition" title="Eliminar">
+                <i class="fa-solid fa-trash-can"></i>
+              </button>
+            </div>
+          `;
+
+          row.querySelector('.btn-list-edit').addEventListener('click', () => {
+            modal.classList.add('hidden');
+            selectRoom(r.id);
+          });
+
+          row.querySelector('.btn-list-del').addEventListener('click', () => {
+            deleteRoomById(r.id);
+            openRoomsListModal(); // refresh list
+          });
+
+          container.appendChild(row);
+        });
+      }
+
+      modal.classList.remove('hidden');
+    }
+
+    // Modal para registrar nuevo activo manual
+    function setupNewAssetModal() {
+      const modal = document.getElementById('newAssetModal');
+      const form = document.getElementById('newAssetForm');
+
+      const openButton = document.getElementById('btnOpenNewAssetModal');
+      if (openButton) {
+        openButton.addEventListener('click', () => {
+          form.reset();
+          document.getElementById('newAssetFloor').value = String(STATE.currentFloor);
+          modal.classList.remove('hidden');
+        });
+      }
+
+      document.getElementById('btnCloseNewAssetModal').addEventListener('click', () => {
+        modal.classList.add('hidden');
+      });
+
+      document.getElementById('btnCancelNewAsset').addEventListener('click', () => {
+        modal.classList.add('hidden');
+      });
+
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const code = document.getElementById('newAssetCode').value.trim();
+        const title = document.getElementById('newAssetTitle').value.trim();
+        const type = document.getElementById('newAssetType').value;
+        const brand = document.getElementById('newAssetBrand').value.trim();
+        const model = document.getElementById('newAssetModel').value.trim();
+        const serial = document.getElementById('newAssetSerial').value.trim();
+        const user = 'EN ALMACÉN';
+        const floor = parseInt(document.getElementById('newAssetFloor').value, 10);
+        const condition = document.getElementById('newAssetCondition').value;
+
+        const newAsset = {
+          id: `ut_${Date.now()}`,
+          equipo_id: null,
+          catalog_dirty: true,
+          code: code,
+          title: title,
+          type: type,
+          brand: brand,
+          model: model,
+          serial: serial,
+          user: user,
+          floor: floor,
+          condition: condition,
+          room: '',
+          placed: false,
+          x: 0,
+          y: 0,
+          rotation: 0,
+          notes: ''
+        };
+
+        STATE.assets.push(newAsset);
+        saveAppState();
+        modal.classList.add('hidden');
+
+        updateWorkerSelectOptions();
+        renderWorkerAssets();
+        renderFloorTabs();
+        showToast(`Bien ${code} registrado exitosamente`);
+      });
+    }
+
+    // --- BÚSQUEDA GLOBAL MULTIPISO ---
+    function setupGlobalSearch() {
+      const input = document.getElementById('globalSearchInput');
+      const resultsBox = document.getElementById('searchResultsBox');
+      const clearBtn = document.getElementById('clearSearchBtn');
+
+      input.addEventListener('input', () => {
+        const query = input.value.trim().toLowerCase();
+        if (query.length < 2) {
+          resultsBox.classList.add('hidden');
+          clearBtn.classList.add('hidden');
+          return;
+        }
+
+        clearBtn.classList.remove('hidden');
+        const matches = STATE.assets.filter(a => {
+          return (a.code || '').toLowerCase().includes(query) ||
+                 (a.title || '').toLowerCase().includes(query) ||
+                 (a.user || '').toLowerCase().includes(query) ||
+                 (a.serial || '').toLowerCase().includes(query) ||
+                 (a.brand || '').toLowerCase().includes(query);
+        });
+
+        resultsBox.innerHTML = '';
+        if (matches.length === 0) {
+          resultsBox.innerHTML = `<div class="p-3 text-center text-slate-500">No se encontraron bienes en los 4 pisos.</div>`;
+        } else {
+          matches.slice(0, 15).forEach(asset => {
+            const row = document.createElement('div');
+            row.className = "p-2 hover:bg-slate-800 cursor-pointer flex items-center justify-between";
+            row.innerHTML = `
+              <div>
+                <span class="font-bold text-yellow-400 font-mono">${escapeHtml(asset.code || 'S/C')}</span>
+                <span class="text-slate-300 ml-1.5 font-medium">${escapeHtml(asset.title)}</span>
+                <p class="text-[10px] text-slate-400">${escapeHtml(asset.user || 'Sin asignar')} &bull; Piso ${asset.floor}</p>
+              </div>
+              <span class="text-[10px] px-1.5 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-800 font-mono">
+                ${asset.placed ? 'En plano' : 'Pendiente'}
+              </span>
+            `;
+            row.addEventListener('click', () => {
+              resultsBox.classList.add('hidden');
+              input.value = '';
+              clearBtn.classList.add('hidden');
+              
+              if (!asset.placed) {
+                placeAssetOnCanvas(asset);
+              } else {
+                locateAssetInCanvas(asset);
+              }
+            });
+            resultsBox.appendChild(row);
+          });
+        }
+        resultsBox.classList.remove('hidden');
+      });
+
+      clearBtn.addEventListener('click', () => {
+        input.value = '';
+        resultsBox.classList.add('hidden');
+        clearBtn.classList.add('hidden');
+      });
+
+      document.addEventListener('click', (e) => {
+        if (!input.contains(e.target) && !resultsBox.contains(e.target)) {
+          resultsBox.classList.add('hidden');
+        }
+      });
+    }
+
+    // --- MODAL DE REPORTE GENERAL ---
+    function setupInventoryModal() {
+      const modal = document.getElementById('inventoryModal');
+      const openBtn = document.getElementById('btnOpenInventory');
+      const closeBtn = document.getElementById('btnCloseInventory');
+
+      openBtn.addEventListener('click', () => {
+        modal.classList.remove('hidden');
+        renderInventoryTable();
+      });
+
+      closeBtn.addEventListener('click', () => {
+        modal.classList.add('hidden');
+      });
+
+      document.getElementById('modalFloorFilter').addEventListener('change', renderInventoryTable);
+      document.getElementById('modalPlacedFilter').addEventListener('change', renderInventoryTable);
+      document.getElementById('modalSearchFilter').addEventListener('input', renderInventoryTable);
+
+      document.getElementById('btnExportCSVModal').addEventListener('click', exportToCSV);
+      setupCADExportButtons();
+    }
+
+    function renderInventoryTable() {
+      const floorFilter = document.getElementById('modalFloorFilter').value;
+      const placedFilter = document.getElementById('modalPlacedFilter').value;
+      const searchText = document.getElementById('modalSearchFilter').value.trim().toLowerCase();
+      const tbody = document.getElementById('inventoryTableBody');
+
+      tbody.innerHTML = '';
+
+      let filtered = STATE.assets.filter(a => {
+        if (floorFilter !== 'ALL' && String(a.floor) !== floorFilter) return false;
+        if (placedFilter === 'placed' && !a.placed) return false;
+        if (placedFilter === 'unplaced' && a.placed) return false;
+        if (searchText) {
+          const combined = `${a.code} ${a.title} ${a.user} ${a.serial} ${a.brand}`.toLowerCase();
+          if (!combined.includes(searchText)) return false;
+        }
+        return true;
+      });
+
+      document.getElementById('statTotalItems').textContent = filtered.length;
+
+      if (filtered.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="10" class="p-6 text-center text-slate-500">No hay registros con los filtros seleccionados.</td></tr>`;
+        return;
+      }
+
+      filtered.forEach(item => {
+        const tr = document.createElement('tr');
+        tr.className = "hover:bg-slate-800/40 transition";
+
+        tr.innerHTML = `
+          <td class="p-2.5 font-bold text-blue-400 font-mono">Piso ${item.floor}</td>
+          <td class="p-2.5 font-mono font-bold text-yellow-400">${escapeHtml(item.code || '-')}</td>
+          <td class="p-2.5 font-medium text-slate-200">${escapeHtml(item.title || '-')}</td>
+          <td class="p-2.5 text-slate-300">${escapeHtml(item.brand || '')} ${escapeHtml(item.model || '')}</td>
+          <td class="p-2.5 font-mono text-slate-400">${escapeHtml(item.serial || '-')}</td>
+          <td class="p-2.5 text-slate-200 font-semibold">${escapeHtml(item.user || 'Sin asignar')}</td>
+          <td class="p-2.5 text-slate-400">${escapeHtml(item.room || '-')}</td>
+          <td class="p-2.5">
+            <span class="px-2 py-0.5 rounded text-[10px] font-semibold border ${item.condition === 'BUENO' ? 'text-emerald-400 border-emerald-800' : 'text-amber-400 border-amber-800'}">
+              ${escapeHtml(item.condition || 'BUENO')}
+            </span>
+          </td>
+          <td class="p-2.5">
+            <span class="text-[10px] ${item.placed ? 'text-emerald-400' : 'text-slate-500'}">
+              ${item.placed ? '● En Plano' : '○ Pendiente'}
+            </span>
+          </td>
+          <td class="p-2.5 text-center">
+            <button class="btn-table-locate px-2 py-1 rounded bg-slate-800 hover:bg-blue-600 text-slate-300 hover:text-white transition text-[11px]">
+              Ubicar
+            </button>
+          </td>
+        `;
+
+        tr.querySelector('.btn-table-locate').addEventListener('click', () => {
+          document.getElementById('inventoryModal').classList.add('hidden');
+          if (!item.placed) {
+            placeAssetOnCanvas(item);
+          } else {
+            locateAssetInCanvas(item);
+          }
+        });
+
+        tbody.appendChild(tr);
+      });
+    }
+
+    // --- EXPORTAR E IMPORTAR EXCEL / CSV ---
+    function exportToCSV() {
+      if (STATE.assets.length === 0) {
+        showToast('No hay activos para exportar', 'error');
+        return;
+      }
+
+      const headers = ['Piso', 'Codigo_Patrimonial', 'Denominacion', 'Marca', 'Modelo', 'Numero_Serie', 'Responsable', 'Ambiente_Oficina', 'Estado', 'En_Plano', 'Notas'];
+      const rows = STATE.assets.map(a => [
+        `"Piso ${a.floor}"`,
+        `"${a.code || ''}"`,
+        `"${(a.title || '').replace(/"/g, '""')}"`,
+        `"${(a.brand || '').replace(/"/g, '""')}"`,
+        `"${(a.model || '').replace(/"/g, '""')}"`,
+        `"${(a.serial || '').replace(/"/g, '""')}"`,
+        `"${(a.user || '').replace(/"/g, '""')}"`,
+        `"${(a.room || '').replace(/"/g, '""')}"`,
+        `"${a.condition || 'BUENO'}"`,
+        `"${a.placed ? 'SI' : 'NO'}"`,
+        `"${(a.notes || '').replace(/"/g, '""')}"`
+      ]);
+
+      const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\r\n');
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `Inventario_UT_Apurimac_${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      showToast('Reporte exportado exitosamente');
+    }
+
+    let exportingCAD = false;
+
+    function createExportFloorStage() {
+      const width = STATE.building.width;
+      const height = STATE.building.height;
+      const stage = document.createElement('div');
+      stage.className = 'export-floor';
+      stage.style.cssText = `position:fixed;left:-10000px;top:0;width:${width}px;height:${height}px;overflow:hidden;background:#fff;`;
+
+      const exportStyles = document.createElement('style');
+      exportStyles.textContent = `
+        .export-floor .export-perimeter {
+          box-sizing:border-box!important;border:2px solid #1f2937!important;
+          border-radius:0!important;background:#fff!important;
+        }
+        .export-floor .export-room {
+          box-sizing:border-box!important;border:1.5px solid #475569!important;
+          border-radius:0!important;background:#fff!important;backdrop-filter:none!important;
+          box-shadow:none!important;color:#111827!important;transition:none!important;
+        }
+        .export-floor .export-room > div:first-child > div:first-child {
+          background:#fff!important;color:#111827!important;border-color:#94a3b8!important;
+          box-shadow:none!important;
+        }
+        .export-floor .export-room > div:first-child > div:first-child span:last-child {
+          background:#f1f5f9!important;color:#334155!important;
+        }
+        .export-floor .export-asset {
+          box-sizing:border-box!important;background:#fff!important;border:1px solid #64748b!important;
+          border-radius:4px!important;box-shadow:none!important;transition:none!important;
+        }
+        .export-floor .export-asset > div.mt-1 {
+          background:#fff!important;color:#111827!important;border-color:#94a3b8!important;
+        }
+      `;
+      stage.appendChild(exportStyles);
+
+      const perimeter = document.getElementById('buildingPerimeter').cloneNode(true);
+      perimeter.removeAttribute('id');
+      perimeter.classList.add('export-perimeter');
+      perimeter.style.cssText = `position:absolute;left:0;top:0;width:${width}px;height:${height}px;pointer-events:none;`;
+      perimeter.querySelector('#btnEditBuilding')?.remove();
+      perimeter.querySelector('#buildingNorthLabel')?.parentElement.remove();
+      perimeter.querySelector('#buildingResizeHandle')?.remove();
+      perimeter.querySelectorAll('[id]').forEach(element => element.removeAttribute('id'));
+
+      const roomsLayer = document.getElementById('roomsLayer').cloneNode(true);
+      roomsLayer.removeAttribute('id');
+      roomsLayer.style.cssText = 'position:absolute;left:0;top:0;';
+      roomsLayer.querySelectorAll('.btn-edit-room-badge,.btn-delete-room-badge,.resize-handle').forEach(element => element.remove());
+      roomsLayer.querySelectorAll('.absolute').forEach(room => {
+        if (!room.querySelector('.room-title-text')) return;
+        room.className = 'export-room';
+        room.style.cssText = `position:absolute;left:${room.style.left};top:${room.style.top};width:${room.style.width};height:${room.style.height};`;
+        room.querySelectorAll('[id]').forEach(element => element.removeAttribute('id'));
+        room.children[1]?.remove();
+      });
+
+      const assetsLayer = document.getElementById('assetsLayer').cloneNode(true);
+      assetsLayer.removeAttribute('id');
+      assetsLayer.style.cssText = 'position:absolute;left:0;top:0;';
+      assetsLayer.querySelectorAll('.cad-element').forEach(asset => {
+        asset.className = 'export-asset';
+        asset.style.cssText = `position:absolute;left:${asset.style.left};top:${asset.style.top};min-width:50px;min-height:50px;transform:${asset.style.transform};display:flex;flex-direction:column;align-items:center;justify-content:center;padding:6px;`;
+        asset.removeAttribute('id');
+      });
+
+      stage.append(perimeter, roomsLayer, assetsLayer);
+      document.body.appendChild(stage);
+      return stage;
+    }
+
+    async function captureExportFloor() {
+      if (typeof window.html2canvas !== 'function') {
+        throw new Error('No se pudo cargar el componente para exportar imágenes. Recargue la página e inténtelo nuevamente.');
+      }
+
+      const stage = createExportFloorStage();
+      try {
+        return await window.html2canvas(stage, {
+          backgroundColor: '#ffffff',
+          scale: 2,
+          useCORS: true,
+          logging: false,
+          width: STATE.building.width,
+          height: STATE.building.height,
+          windowWidth: Math.max(window.innerWidth, STATE.building.width),
+          windowHeight: Math.max(window.innerHeight, STATE.building.height)
+        });
+      } finally {
+        stage.remove();
+      }
+    }
+
+    function downloadCanvas(canvas, format) {
+      const link = document.createElement('a');
+      const extension = format.toLowerCase();
+      link.download = `Plano_Piso_${STATE.currentFloor}_${new Date().toISOString().slice(0, 10)}.${extension}`;
+      link.href = canvas.toDataURL(format === 'JPG' ? 'image/jpeg' : 'image/png', 0.95);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    }
+
+    async function loadPdfScript(candidates, isLoaded, errorMessage) {
+      if (isLoaded()) return;
+
+      for (const src of candidates) {
+        const script = document.createElement('script');
+        script.src = src;
+        script.async = true;
+        try {
+          await new Promise((resolve, reject) => {
+            script.onload = resolve;
+            script.onerror = () => reject(new Error(`No se pudo cargar ${src}`));
+            document.head.appendChild(script);
+          });
+        } catch (error) {
+          script.remove();
+          console.warn(error.message);
+        }
+        if (isLoaded()) return;
+      }
+
+      throw new Error(errorMessage);
+    }
+
+    async function ensurePdfLibraries() {
+      await loadPdfScript([
+        'https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js',
+        'https://unpkg.com/jspdf@2.5.2/dist/jspdf.umd.min.js'
+      ], () => typeof window.jspdf?.jsPDF === 'function',
+      'No se pudo cargar el componente para exportar PDF. Verifique su conexión a internet e inténtelo nuevamente.');
+
+      const jsPDF = window.jspdf.jsPDF;
+      await loadPdfScript([
+        'https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js',
+        'https://unpkg.com/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js'
+      ], () => typeof jsPDF.API?.autoTable === 'function',
+      'No se pudo cargar el componente de tablas PDF. Verifique su conexión a internet e inténtelo nuevamente.');
+
+      return jsPDF;
+    }
+
+    function createInventoryPdf(doc) {
+      const rooms = STATE.rooms[STATE.currentFloor] || [];
+      const groups = new Map();
+      const floorAssets = STATE.assets.filter(asset =>
+        asset.floor === STATE.currentFloor
+      );
+      floorAssets.forEach(asset => {
+        const room = asset.placed
+          ? rooms.find(candidate =>
+            asset.x >= candidate.x &&
+            asset.x <= candidate.x + candidate.width &&
+            asset.y >= candidate.y &&
+            asset.y <= candidate.y + candidate.height
+          )
+          : null;
+        const office = asset.placed && room
+          ? room.name
+          : 'Bienes patrimoniales sin ambiente asignado';
+        if (!groups.has(office)) groups.set(office, { office, assets: [] });
+        groups.get(office).assets.push(asset);
+      });
+
+      const sortedGroups = [...groups.values()].sort((a, b) =>
+        a.office.localeCompare(b.office, 'es')
+      );
+      const body = [];
+      sortedGroups.forEach(group => {
+        body.push({
+          content: group.office,
+          colSpan: 6,
+          styles: { fillColor: [226, 232, 240], textColor: [15, 23, 42], fontStyle: 'bold' }
+        });
+        group.assets
+          .slice()
+          .sort((a, b) => (a.title || '').localeCompare(b.title || '', 'es'))
+          .forEach(asset => body.push([
+            asset.code || 'Sin código',
+            asset.title || 'Bien patrimonial',
+            [asset.brand, asset.model].filter(Boolean).join(' ') || '-',
+            asset.serial || '-',
+            asset.user || 'Sin asignar',
+            asset.condition || 'BUENO'
+          ]));
+      });
+
+      doc.addPage('a4', 'landscape');
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const inventoryTitle = `Inventario de equipos y bienes patrimoniales · ${getFloorLabel(STATE.currentFloor)}`;
+      if (body.length === 0) {
+        doc.setFontSize(16);
+        doc.text(inventoryTitle, 10, 16);
+        doc.setFontSize(10);
+        doc.text('No hay equipos ni mobiliario registrados en este piso.', 10, 28);
+        return;
+      }
+      if (typeof doc.autoTable !== 'function') {
+        throw new Error('No se pudo cargar el componente de tablas PDF. Recargue la página e inténtelo nuevamente.');
+      }
+
+      doc.autoTable({
+        head: [['Código patrimonial', 'Equipo o bien', 'Marca / modelo', 'N.º de serie', 'Responsable', 'Estado']],
+        body,
+        startY: 20,
+        margin: { top: 20, right: 10, bottom: 10, left: 10 },
+        styles: { fontSize: 7, cellPadding: 1.8, overflow: 'linebreak', valign: 'middle' },
+        headStyles: { fillColor: [30, 41, 59], textColor: 255 },
+        columnStyles: {
+          0: { cellWidth: 30 },
+          1: { cellWidth: 76 },
+          2: { cellWidth: 42 },
+          3: { cellWidth: 35 },
+          4: { cellWidth: 58 },
+          5: { cellWidth: 34 }
+        },
+        rowPageBreak: 'avoid',
+        didDrawPage: () => {
+          doc.setFontSize(9);
+          doc.setTextColor(15, 23, 42);
+          doc.text(inventoryTitle, 10, 12);
+          doc.text(`Página ${doc.internal.getNumberOfPages()}`, pageWidth - 10, 12, { align: 'right' });
+        }
+      });
+    }
+
+    async function exportCAD(format, button) {
+      if (exportingCAD) return;
+      exportingCAD = true;
+      const exportButtons = ['btnExportJPG', 'btnExportPDF', 'btnExportPNG']
+        .map(id => document.getElementById(id));
+      exportButtons.forEach(exportButton => { exportButton.disabled = true; });
+      button.setAttribute('aria-busy', 'true');
+
+      try {
+        showToast(`Preparando exportación ${format}...`, 'info');
+        const jsPDF = format === 'PDF' ? await ensurePdfLibraries() : null;
+        const canvas = await captureExportFloor();
+        if (format === 'PDF') {
+          const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+          const pageWidth = doc.internal.pageSize.getWidth();
+          const pageHeight = doc.internal.pageSize.getHeight();
+          const selectedRoom = (STATE.rooms[STATE.currentFloor] || [])
+            .find(room => room.id === STATE.selectedRoomId);
+          const title = `${STATE.building.name} · ${getFloorLabel(STATE.currentFloor)}${selectedRoom ? ` · ${selectedRoom.name}` : ''}`;
+          doc.setFontSize(13);
+          doc.setTextColor(15, 23, 42);
+          doc.text(title, pageWidth / 2, 12, { align: 'center' });
+
+          const imageData = canvas.toDataURL('image/png');
+          const maxWidth = pageWidth - 20;
+          const maxHeight = pageHeight - 28;
+          const scale = Math.min(maxWidth / canvas.width, maxHeight / canvas.height);
+          const imageWidth = canvas.width * scale;
+          const imageHeight = canvas.height * scale;
+          doc.addImage(imageData, 'PNG', (pageWidth - imageWidth) / 2, 20 + (maxHeight - imageHeight) / 2, imageWidth, imageHeight);
+          createInventoryPdf(doc);
+          doc.save(`Bienes_Patrimoniales_Piso_${STATE.currentFloor}_${new Date().toISOString().slice(0, 10)}.pdf`);
+        } else {
+          downloadCanvas(canvas, format);
+        }
+        showToast(`Exportación ${format} realizada correctamente`);
+      } catch (error) {
+        console.error(`Error al exportar ${format}:`, error);
+        showToast(error.message || `No se pudo generar la exportación ${format}.`, 'error');
+      } finally {
+        button.removeAttribute('aria-busy');
+        exportButtons.forEach(exportButton => { exportButton.disabled = false; });
+        exportingCAD = false;
+      }
+    }
+
+    function setupCADExportButtons() {
+      [['btnExportJPG', 'JPG'], ['btnExportPDF', 'PDF'], ['btnExportPNG', 'PNG']].forEach(([id, format]) => {
+        const button = document.getElementById(id);
+        button.addEventListener('click', () => exportCAD(format, button));
+      });
+      document.getElementById('btnExportCSV').addEventListener('click', exportToCSV);
+    }
+
+    function setupExcelImporter() {
+      const fileInput = document.getElementById('excelFileInput');
+      if (!fileInput) return;
+      fileInput.addEventListener('change', (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+
+        const reader = new FileReader();
+        reader.onload = (evt) => {
+          try {
+            const data = new Uint8Array(evt.target.result);
+            const workbook = XLSX.read(data, { type: 'array' });
+            const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+            const jsonData = XLSX.utils.sheet_to_json(firstSheet, { header: 1 });
+
+            if (jsonData.length < 2) {
+              showToast('El archivo Excel está vacío', 'error');
+              return;
+            }
+
+            let importedCount = 0;
+            let duplicateCount = 0;
+            let unsupportedFloorCount = 0;
+            const normalizeHeader = value => String(value || '')
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .toUpperCase()
+              .replace(/[^A-Z0-9]/g, '');
+            const headerMap = new Map(
+              jsonData[0].map((header, index) => [normalizeHeader(header), index])
+            );
+            const columns = {
+              code: ['CODIGOPATRIMONIAL', 'CODIGOMARGESI', 'CODIGO'],
+              title: ['DENOMINACION', 'DESCRIPCION', 'BIEN'],
+              brand: ['MARCA'],
+              model: ['MODELO'],
+              serial: ['NUMERODESERIE', 'NUMEROSERIE', 'SERIE'],
+              floor: ['PISO', 'NIVEL'],
+              room: ['AMBIENTE', 'AMBIENTEOFICINA', 'OFICINA', 'UBICACIONFISICA'],
+              condition: ['ESTADOCONSERVACION', 'ESTADO'],
+              notes: ['OBSERVACIONES', 'NOTAS']
+            };
+            const legacyColumns = {
+              code: [0, 1],
+              title: [1, 2],
+              brand: [2],
+              model: [3],
+              serial: [4]
+            };
+            const getCell = (row, field) => {
+              const headerIndex = columns[field]
+                .map(header => headerMap.get(header))
+                .find(index => index !== undefined);
+              const indexes = headerIndex !== undefined
+                ? [headerIndex]
+                : (legacyColumns[field] || []);
+              const value = indexes.map(index => row[index]).find(item => item !== undefined && item !== null && String(item).trim() !== '');
+              return String(value || '').trim();
+            };
+            const importedCodes = new Set(
+              STATE.assets.map(asset => String(asset.code || '').trim().toUpperCase()).filter(Boolean)
+            );
+
+            for (let i = 1; i < jsonData.length; i++) {
+              const row = jsonData[i];
+              if (!row || row.length === 0) continue;
+
+              const code = getCell(row, 'code');
+              const title = getCell(row, 'title');
+
+              if (!code && !title) continue;
+              if (code && importedCodes.has(code.toUpperCase())) {
+                duplicateCount++;
+                continue;
+              }
+
+              const floorText = getCell(row, 'floor');
+              const floorMatch = floorText.match(/\b(?:PISO\s*)?(\d{1,3})\b/i);
+              const floor = floorMatch ? Number(floorMatch[1]) : 1;
+              if (!STATE.floors.some(configuredFloor => configuredFloor.number === floor)) {
+                unsupportedFloorCount++;
+                continue;
+              }
+
+              // Deducir tipo
+              let type = 'otro';
+              const lowTitle = (title + ' ' + getCell(row, 'brand')).toLowerCase();
+              if (lowTitle.includes('cpu') || lowTitle.includes('computadora') || lowTitle.includes('proceso')) type = 'pc';
+              else if (lowTitle.includes('monitor')) type = 'monitor';
+              else if (lowTitle.includes('teclado') || lowTitle.includes('keyboard')) type = 'teclado';
+              else if (lowTitle.includes('laptop') || lowTitle.includes('portatil')) type = 'laptop';
+              else if (lowTitle.includes('impresora') || lowTitle.includes('multifuncional')) type = 'impresora';
+              else if (lowTitle.includes('escritorio') || lowTitle.includes('mesa')) type = 'escritorio';
+              else if (lowTitle.includes('silla') || lowTitle.includes('sillon')) type = 'silla';
+              else if (lowTitle.includes('archivador') || lowTitle.includes('estante')) type = 'archivador';
+              else if (lowTitle.includes('switch') || lowTitle.includes('router')) type = 'switch';
+
+              STATE.assets.push({
+                id: `imp_${Date.now()}_${i}`,
+                equipo_id: null,
+                catalog_dirty: true,
+                code: code || `S/C-${i}`,
+                title: title || 'Bien mueble importado',
+                type: type,
+                brand: getCell(row, 'brand'),
+                model: getCell(row, 'model'),
+                serial: getCell(row, 'serial'),
+                user: 'EN ALMACÉN',
+                floor: floor,
+                condition: ['BUENO', 'REGULAR', 'MALO'].includes(getCell(row, 'condition').toUpperCase())
+                  ? getCell(row, 'condition').toUpperCase()
+                  : 'BUENO',
+                room: getCell(row, 'room'),
+                placed: false,
+                x: 0,
+                y: 0,
+                rotation: 0,
+                notes: getCell(row, 'notes') || 'Importado de archivo Excel'
+              });
+              if (code) importedCodes.add(code.toUpperCase());
+              importedCount++;
+            }
+
+            saveAppState();
+            updateWorkerSelectOptions();
+            renderWorkerAssets();
+            renderFloorTabs();
+            const mensaje = `${importedCount} bienes importados`;
+            const detalles = [
+              duplicateCount ? `${duplicateCount} duplicados omitidos` : '',
+              unsupportedFloorCount ? `${unsupportedFloorCount} filas con piso no configurado omitidas` : ''
+            ].filter(Boolean);
+            showToast([mensaje, ...detalles].join(' · '), unsupportedFloorCount ? 'info' : 'success');
+          } catch (err) {
+            console.error(err);
+            showToast('Error al leer el archivo Excel', 'error');
+          }
+        };
+        reader.readAsArrayBuffer(file);
+      });
+    }
+
+    function showToast(msg, type = 'success') {
+      const toast = document.getElementById('toastNotification');
+      document.getElementById('toastMessage').textContent = msg;
+      const icon = document.getElementById('toastIcon');
+
+      if (type === 'error') {
+        icon.className = 'fa-solid fa-triangle-exclamation text-red-400';
+      } else if (type === 'info') {
+        icon.className = 'fa-solid fa-circle-info text-blue-400';
+      } else {
+        icon.className = 'fa-solid fa-circle-check text-emerald-400';
+      }
+
+      toast.classList.remove('opacity-0');
+      toast.classList.add('opacity-100');
+
+      clearTimeout(window.toastTimer);
+      window.toastTimer = setTimeout(() => {
+        toast.classList.remove('opacity-100');
+        toast.classList.add('opacity-0');
+      }, 2500);
+    }
+
+    function escapeHtml(str) {
+      if (!str) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+
+    // --- INICIALIZACIÓN GENERAL ---
+    window.addEventListener('DOMContentLoaded', async () => {
+      try {
+        await loadAppState();
+      } catch (error) {
+        console.error('Error cargando bienes patrimoniales:', error);
+        showToast(error.message || 'No se pudo cargar el inventario patrimonial.', 'error');
+        return;
+      }
+
+      renderFloorTabs();
+      renderBuilding();
+      setupRoomManagement();
+      setupFloorAndBuildingControls();
+      updateWorkerSelectOptions();
+      renderWorkerAssets();
+      renderScene();
+      initViewport();
+      setupNewAssetModal();
+      setupGlobalSearch();
+      setupInventoryModal();
+      setupExcelImporter();
+
+      if (!CAN_EDIT_CATALOG) {
+        [
+          'editItemCondition',
+          'editItemCode',
+          'editItemTitle',
+          'editItemBrand',
+          'editItemModel',
+          'editItemSerial',
+          'editItemNotes'
+        ].forEach(id => {
+          document.getElementById(id).disabled = true;
+        });
+      }
+
+      // Selector de Responsable en el sidebar
+      document.getElementById('workerSelect').addEventListener('change', (e) => {
+        STATE.selectedWorker = e.target.value;
+        updateWorkerFloorHint();
+        renderWorkerAssets();
+      });
+
+      // Filtro rápido para ver los del piso actual
+      document.getElementById('btnFilterFloorWorkers').addEventListener('click', () => {
+        document.getElementById('workerSelect').value = 'TODOS';
+        STATE.selectedWorker = 'TODOS';
+        updateWorkerFloorHint();
+        renderWorkerAssets();
+        showToast(`Mostrando responsables del Piso ${STATE.currentFloor}`);
+      });
+
+      // Panel Inspector Actions
+      document.getElementById('btnCloseInspector').addEventListener('click', closeInspector);
+      document.getElementById('btnSaveItemDetails').addEventListener('click', saveSelectedItemDetails);
+      document.getElementById('btnRemoveFromCanvas').addEventListener('click', removeAssetFromCanvas);
+      document.getElementById('btnDeleteItem').addEventListener('click', deleteAssetPermanently);
+
+      // Rotación de activos en plano
+      document.getElementById('btnRotateRight').addEventListener('click', () => rotateSelectedAsset(90));
+      document.getElementById('btnRotateLeft').addEventListener('click', () => rotateSelectedAsset(-90));
+
+      // Resetear datos de fábrica
+      const resetButton = document.getElementById('btnResetData');
+      if (resetButton) resetButton.addEventListener('click', () => {
+        if (confirm('¿Restablecer pisos, ambientes y ubicaciones visuales? Los bienes del inventario compartido no serán eliminados.')) {
+          STATE.rooms = getDefaultRooms();
+          STATE.floors = DEFAULT_FLOORS.map(floor => ({ ...floor }));
+          STATE.building = { ...DEFAULT_BUILDING };
+          STATE.assets.forEach(asset => {
+            asset.floor = 1;
+            asset.placed = false;
+            asset.x = 0;
+            asset.y = 0;
+            asset.room = '';
+          });
+          renderFloorTabs();
+          renderBuilding();
+          saveAppState();
+          switchFloor(1);
+          showToast('Maqueta restablecida; el inventario compartido se conservó.');
+        }
+      });
+
+      // Atajos de teclado
+      window.addEventListener('keydown', (e) => {
+        if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          if (STATE.selectedAssetId) {
+            removeAssetFromCanvas();
+          } else if (STATE.selectedRoomId) {
+            deleteRoomById(STATE.selectedRoomId);
+          }
+        }
+        if (e.key === 'Escape') {
+          closeInspector();
+          closeRoomInspector();
+          document.getElementById('newAssetModal').classList.add('hidden');
+          document.getElementById('inventoryModal').classList.add('hidden');
+          document.getElementById('roomModal').classList.add('hidden');
+          document.getElementById('roomsListModal').classList.add('hidden');
+        }
+      });
+
+      showToast(`Sistema UT Apurímac listo (${STATE.floors.length} pisos configurados)`, 'info');
+    });
+  </script>
+</div>
+{% endblock %}
