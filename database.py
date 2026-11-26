@@ -25,6 +25,7 @@
 #   - certificados_digitales: Tokens y certificados de firma digital
 #   - contratos_trabajadores: Archivos PDF de contratos OS/CAS
 #   - grabaciones_apowerrec: Registro de grabaciones de pantalla sincronizadas
+#   - bienes_patrimoniales_estado: Inventario y plano físico compartidos
 #   - sistemas_modulos_ut: Catálogo de sistemas del PAE (SIGO, SIGA, SGD, etc.)
 #   - perfiles_cargo_ut: Perfiles de acceso por cargo
 #   - accesos_perfil_cargo_ut: Matriz cargo×sistema con nivel de acceso
@@ -401,8 +402,34 @@ def get_biblioteca_db():
     return conn
 
 
+def ensure_bienes_patrimoniales_schema(conn):
+    """Crea la configuración versionada del CAD y las ubicaciones de equipos."""
+    conn.execute("""
+    CREATE TABLE IF NOT EXISTS bienes_patrimoniales_estado (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        estado_json TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        actualizado_por INTEGER,
+        actualizado_el TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY(actualizado_por) REFERENCES usuarios_sistema(id) ON DELETE SET NULL
+    )
+    """)
+    conn.execute("""
+    CREATE TABLE IF NOT EXISTS bienes_patrimoniales_ubicaciones (
+        equipo_id INTEGER PRIMARY KEY,
+        piso INTEGER NOT NULL DEFAULT 1,
+        x REAL NOT NULL DEFAULT 0,
+        y REAL NOT NULL DEFAULT 0,
+        rotacion REAL NOT NULL DEFAULT 0,
+        ambiente TEXT NOT NULL DEFAULT '',
+        en_plano INTEGER NOT NULL DEFAULT 0 CHECK(en_plano IN (0, 1)),
+        FOREIGN KEY(equipo_id) REFERENCES equipos(id) ON DELETE CASCADE
+    )
+    """)
+
+
 def apply_input_validation_migrations():
-    """Installs validation triggers on already-initialized databases only."""
+    """Applies validation and module schemas to already-initialized databases."""
     conn = get_db()
     try:
         tablas = {
@@ -433,6 +460,59 @@ def apply_input_validation_migrations():
             conn.execute(
                 "ALTER TABLE certificados_digitales ADD COLUMN numero_resolucion TEXT"
             )
+        if "numero_serie" not in columnas_certificados:
+            conn.execute("ALTER TABLE certificados_digitales ADD COLUMN numero_serie TEXT")
+        if "nombre_host" not in columnas_certificados:
+            conn.execute("ALTER TABLE certificados_digitales ADD COLUMN nombre_host TEXT")
+        if "actividad_id" not in columnas_certificados:
+            conn.execute("ALTER TABLE certificados_digitales ADD COLUMN actividad_id INTEGER")
+        if "titular_tipo" not in columnas_certificados:
+            conn.execute("ALTER TABLE certificados_digitales ADD COLUMN titular_tipo TEXT")
+        if "numero_acta_entrega" not in columnas_certificados:
+            conn.execute("ALTER TABLE certificados_digitales ADD COLUMN numero_acta_entrega TEXT")
+        if "gestora_compras_id" not in columnas_certificados:
+            conn.execute("ALTER TABLE certificados_digitales ADD COLUMN gestora_compras_id INTEGER")
+        columnas_actividades = {
+            fila[1] for fila in conn.execute(
+                "PRAGMA table_info(actividades_soporte)"
+            ).fetchall()
+        }
+        columnas_actividad_nuevas = {
+            "trabajador_solicitante_id": "INTEGER",
+            "titular_tipo": "TEXT",
+            "titular_trabajador_id": "INTEGER",
+            "titular_dni": "TEXT",
+            "titular_apellido_paterno": "TEXT",
+            "titular_apellido_materno": "TEXT",
+            "titular_nombres": "TEXT",
+            "titular_cargo": "TEXT",
+            "titular_oficina": "TEXT",
+            "titular_correo": "TEXT",
+        }
+        for columna, tipo in columnas_actividad_nuevas.items():
+            if columna not in columnas_actividades:
+                conn.execute(
+                    f"ALTER TABLE actividades_soporte ADD COLUMN {columna} {tipo}"
+                )
+        conn.execute("""
+            UPDATE certificados_digitales
+            SET titular_tipo = CASE
+                WHEN trabajador_id IS NOT NULL THEN 'PERSONAL'
+                WHEN COALESCE(numero_resolucion, '') != '' THEN 'COMITE'
+                ELSE 'REGISTRO_PREVIO'
+            END
+            WHERE titular_tipo IS NULL OR titular_tipo = ''
+        """)
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_certificados_actividad "
+            "ON certificados_digitales(actividad_id) WHERE actividad_id IS NOT NULL"
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_certificados_numero_acta "
+            "ON certificados_digitales(numero_acta_entrega) "
+            "WHERE numero_acta_entrega IS NOT NULL AND numero_acta_entrega != ''"
+        )
+        ensure_bienes_patrimoniales_schema(conn)
         ensure_input_validation_schema(conn)
         conn.commit()
     finally:
@@ -986,7 +1066,7 @@ def init_db():
         cursor.execute("ALTER TABLE usuarios_sistema ADD COLUMN permisos TEXT NOT NULL DEFAULT '{}'")
     
     # Asignar permisos completos a usuarios que tengan permisos=NULL (migración)
-    permisos_legacy = '{"personal":["ver","modificar","eliminar","reportar"],"prestamos":["ver","modificar","eliminar","reportar"],"actividades":["ver","modificar","eliminar","reportar"],"documentaria":["ver","modificar","eliminar","reportar"],"sgd":["ver","modificar","eliminar","reportar"],"reportes":["ver","reportar"],"biblioteca":["ver","modificar","eliminar","reportar"],"tokens":["ver","modificar","eliminar","reportar"]}'
+    permisos_legacy = '{"personal":["ver","modificar","eliminar","reportar"],"prestamos":["ver","modificar","eliminar","reportar"],"bienes_patrimoniales":["ver","modificar","eliminar","reportar"],"actividades":["ver","modificar","eliminar","reportar"],"documentaria":["ver","modificar","eliminar","reportar"],"sgd":["ver","modificar","eliminar","reportar"],"reportes":["ver","reportar"],"biblioteca":["ver","modificar","eliminar","reportar"],"tokens":["ver","modificar","eliminar","reportar"]}'
     cursor.execute("UPDATE usuarios_sistema SET permisos = ? WHERE permisos IS NULL", (permisos_legacy,))
 
     # ── Crear usuario administrador por defecto si la BD está vacía ──
@@ -996,7 +1076,7 @@ def init_db():
     cant_usuarios = cursor.execute("SELECT COUNT(*) FROM usuarios_sistema").fetchone()[0]
     if cant_usuarios == 0:
         admin_pass = generate_password_hash("admin123")
-        permisos_admin = '{"personal":["ver","modificar","eliminar","reportar"],"prestamos":["ver","modificar","eliminar","reportar"],"actividades":["ver","modificar","eliminar","reportar"],"documentaria":["ver","modificar","eliminar","reportar"],"sgd":["ver","modificar","eliminar","reportar"],"reportes":["ver","reportar"],"biblioteca":["ver","modificar","eliminar","reportar"],"tokens":["ver","modificar","eliminar","reportar"]}'
+        permisos_admin = '{"personal":["ver","modificar","eliminar","reportar"],"prestamos":["ver","modificar","eliminar","reportar"],"bienes_patrimoniales":["ver","modificar","eliminar","reportar"],"actividades":["ver","modificar","eliminar","reportar"],"documentaria":["ver","modificar","eliminar","reportar"],"sgd":["ver","modificar","eliminar","reportar"],"reportes":["ver","reportar"],"biblioteca":["ver","modificar","eliminar","reportar"],"tokens":["ver","modificar","eliminar","reportar"]}'
         cursor.execute("""
             INSERT INTO usuarios_sistema (usuario, password, nombre_completo, rol, permisos)
             VALUES (?, ?, ?, ?, ?)
@@ -1139,6 +1219,16 @@ def init_db():
         hora_fin TEXT,                         -- Hora de fin (HH:MM)
         whatsapp_telefono TEXT,                -- Número internacional para recordatorios por WhatsApp
         solucion_aplicada TEXT,                -- Descripción de la solución (al completar)
+        trabajador_solicitante_id INTEGER,
+        titular_tipo TEXT,
+        titular_trabajador_id INTEGER,
+        titular_dni TEXT,
+        titular_apellido_paterno TEXT,
+        titular_apellido_materno TEXT,
+        titular_nombres TEXT,
+        titular_cargo TEXT,
+        titular_oficina TEXT,
+        titular_correo TEXT,
         creado_el TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
     """)
@@ -1149,6 +1239,31 @@ def init_db():
         cursor.execute("ALTER TABLE actividades_soporte ADD COLUMN usuario_id INTEGER")
     if "whatsapp_telefono" not in columnas_actividades:
         cursor.execute("ALTER TABLE actividades_soporte ADD COLUMN whatsapp_telefono TEXT")
+    if "trabajador_solicitante_id" not in columnas_actividades:
+        cursor.execute(
+            "ALTER TABLE actividades_soporte ADD COLUMN trabajador_solicitante_id INTEGER"
+        )
+    columnas_actividades = {
+        fila[1] for fila in cursor.execute(
+            "PRAGMA table_info(actividades_soporte)"
+        ).fetchall()
+    }
+    columnas_actividad_nuevas = {
+        "titular_tipo": "TEXT",
+        "titular_trabajador_id": "INTEGER",
+        "titular_dni": "TEXT",
+        "titular_apellido_paterno": "TEXT",
+        "titular_apellido_materno": "TEXT",
+        "titular_nombres": "TEXT",
+        "titular_cargo": "TEXT",
+        "titular_oficina": "TEXT",
+        "titular_correo": "TEXT",
+    }
+    for columna, tipo in columnas_actividad_nuevas.items():
+        if columna not in columnas_actividades:
+            cursor.execute(
+                f"ALTER TABLE actividades_soporte ADD COLUMN {columna} {tipo}"
+            )
     
     # Crear esquema de ApowerREC (grabaciones de pantalla)
     ensure_apowerrec_schema(conn)
@@ -1234,6 +1349,12 @@ def init_db():
         numero_resolucion TEXT,
         fecha_inicio TEXT NOT NULL,         -- Fecha de emisión del certificado
         fecha_caducidad TEXT NOT NULL,      -- Fecha de vencimiento
+        numero_serie TEXT,
+        nombre_host TEXT,
+        actividad_id INTEGER,
+        titular_tipo TEXT,
+        numero_acta_entrega TEXT,
+        gestora_compras_id INTEGER,
         estado TEXT NOT NULL DEFAULT 'VIGENTE'
             CHECK(estado IN ('VIGENTE', 'RETIRADO')),
         creado_el TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -1247,6 +1368,36 @@ def init_db():
         cursor.execute("ALTER TABLE certificados_digitales ADD COLUMN trabajador_id INTEGER")
     if "numero_resolucion" not in columnas_certificados:
         cursor.execute("ALTER TABLE certificados_digitales ADD COLUMN numero_resolucion TEXT")
+    if "numero_serie" not in columnas_certificados:
+        cursor.execute("ALTER TABLE certificados_digitales ADD COLUMN numero_serie TEXT")
+    if "nombre_host" not in columnas_certificados:
+        cursor.execute("ALTER TABLE certificados_digitales ADD COLUMN nombre_host TEXT")
+    if "actividad_id" not in columnas_certificados:
+        cursor.execute("ALTER TABLE certificados_digitales ADD COLUMN actividad_id INTEGER")
+    if "titular_tipo" not in columnas_certificados:
+        cursor.execute("ALTER TABLE certificados_digitales ADD COLUMN titular_tipo TEXT")
+    if "numero_acta_entrega" not in columnas_certificados:
+        cursor.execute("ALTER TABLE certificados_digitales ADD COLUMN numero_acta_entrega TEXT")
+    if "gestora_compras_id" not in columnas_certificados:
+        cursor.execute("ALTER TABLE certificados_digitales ADD COLUMN gestora_compras_id INTEGER")
+    cursor.execute("""
+        UPDATE certificados_digitales
+        SET titular_tipo = CASE
+            WHEN trabajador_id IS NOT NULL THEN 'PERSONAL'
+            WHEN COALESCE(numero_resolucion, '') != '' THEN 'COMITE'
+            ELSE 'REGISTRO_PREVIO'
+        END
+        WHERE titular_tipo IS NULL OR titular_tipo = ''
+    """)
+    cursor.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_certificados_actividad "
+        "ON certificados_digitales(actividad_id) WHERE actividad_id IS NOT NULL"
+    )
+    cursor.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_certificados_numero_acta "
+        "ON certificados_digitales(numero_acta_entrega) "
+        "WHERE numero_acta_entrega IS NOT NULL AND numero_acta_entrega != ''"
+    )
 
     # Índice para evitar duplicados exactos de certificados
     cursor.execute("""
@@ -1298,6 +1449,8 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS idx_certificados_digitales_persona "
         "ON certificados_digitales(dni, tipo_certificado)"
     )
+
+    ensure_bienes_patrimoniales_schema(conn)
 
     ensure_input_validation_schema(conn)
     conn.commit()

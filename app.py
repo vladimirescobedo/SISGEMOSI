@@ -40,8 +40,19 @@ from sgd_processor import (
     procesar_sgd_excel, generar_excel_sgd, aplicar_destinatarios_ocultos,
     aplicar_umbral_antiguedad,
 )
+from config import GRAPHRAG_SOURCE_DIR
+from graph_rag import (
+    GraphRAGError,
+    analyze_document_content as graph_rag_analyze_document_content,
+    answer_question as graph_rag_answer_question,
+    check_services as graph_rag_check_services,
+    get_document_content as graph_rag_get_document_content,
+    list_graph_data as graph_rag_list_data,
+    process_source_documents as graph_rag_process_documents,
+)
 
 app = Flask(__name__)
+app.config["TEMPLATES_AUTO_RELOAD"] = True
 PRODUCTION_MODE = os.environ.get("SISGEMOSI_ENV", "development").lower() == "production"
 secret_key = os.environ.get("SISGEMOSI_SECRET_KEY")
 SISGEMOSI_SECRET_KEY_CONFIGURED = bool(secret_key)
@@ -286,6 +297,10 @@ def validar_campos_actividad(titulo, descripcion, categoria, area, prioridad, es
         raise ValueError("El estado seleccionado no es válido.")
 
 
+def es_solicitud_certificado_digital(categoria):
+    return categoria == "TOKENS"
+
+
 def normalizar_encabezado_certificado(valor):
     texto = unicodedata.normalize("NFKD", str(valor or ""))
     texto = "".join(caracter for caracter in texto if not unicodedata.combining(caracter))
@@ -314,6 +329,64 @@ def fecha_certificado_iso(valor):
     raise ValueError(f"Fecha inválida: {texto}. Use YYYY-MM-DD o DD/MM/YYYY.")
 
 
+def datos_titular_tercero(formulario):
+    datos = {
+        "dni": validar_documento_numerico(formulario.get("titular_dni", formulario.get("dni"))),
+        "apellido_paterno": str(
+            formulario.get("titular_apellido_paterno", formulario.get("apellido_paterno", "")) or ""
+        ).strip(),
+        "apellido_materno": str(
+            formulario.get("titular_apellido_materno", formulario.get("apellido_materno", "")) or ""
+        ).strip(),
+        "nombres": str(
+            formulario.get("titular_nombres", formulario.get("nombres", "")) or ""
+        ).strip(),
+        "cargo": str(
+            formulario.get("titular_cargo", formulario.get("cargo", "")) or ""
+        ).strip(),
+        "oficina": str(
+            formulario.get("titular_oficina", formulario.get("oficina", "")) or ""
+        ).strip(),
+        "correo": str(
+            formulario.get("titular_correo", formulario.get("correo", "")) or ""
+        ).strip(),
+    }
+    if not all(datos[campo] for campo in (
+        "dni", "apellido_paterno", "apellido_materno", "nombres"
+    )):
+        raise ValueError(
+            "Para registrar a un tercero, complete su documento, nombres y ambos apellidos."
+        )
+    limites = {
+        "apellido_paterno": 100,
+        "apellido_materno": 100,
+        "nombres": 120,
+        "cargo": 150,
+        "oficina": 150,
+        "correo": 254,
+    }
+    if any(len(datos[campo]) > limite for campo, limite in limites.items()):
+        raise ValueError("Los datos del tercero superan la longitud permitida.")
+    datos["correo"] = validar_correo(datos["correo"], "El correo del titular")
+    return datos
+
+
+GESTORA_COMPRAS_CARGO_FILTROS = ("%SUPERVISOR%COMPRA%", "%GESTOR%COMPRA%")
+
+
+def obtener_gestoras_compras(cursor):
+    return cursor.execute("""
+        SELECT id, nombres, apellido_paterno, apellido_materno, cargo
+        FROM trabajadores
+        WHERE activo = 1
+          AND (
+              UPPER(COALESCE(cargo, '')) LIKE ?
+              OR UPPER(COALESCE(cargo, '')) LIKE ?
+          )
+        ORDER BY apellido_paterno COLLATE NOCASE, nombres COLLATE NOCASE
+    """, GESTORA_COMPRAS_CARGO_FILTROS).fetchall()
+
+
 def datos_certificado_desde_formulario(formulario, cursor=None, exigir_titular=False):
     titular_formulario = normalizar_encabezado_certificado(
         formulario.get("tipo_titular", "")
@@ -321,14 +394,17 @@ def datos_certificado_desde_formulario(formulario, cursor=None, exigir_titular=F
     tipos_titular = {
         "personal": "PERSONAL",
         "trabajador": "PERSONAL",
+        "tercero": "TERCERO",
+        "externo": "TERCERO",
+        "titular_tercero": "TERCERO",
         "comite": "COMITE",
         "miembro_del_comite": "COMITE",
         "comite_de_gestion_de_compras": "COMITE",
         "registro_previo": "",
     }
     tipo_titular = tipos_titular.get(titular_formulario, titular_formulario.upper())
-    if exigir_titular and tipo_titular not in {"PERSONAL", "COMITE"}:
-        raise ValueError("Indique si el titular pertenece al personal o al comité de gestión de compras.")
+    if exigir_titular and tipo_titular not in {"PERSONAL", "TERCERO", "COMITE"}:
+        raise ValueError("Indique si el titular es personal, tercero o miembro del comité.")
     trabajador = None
     if tipo_titular == "PERSONAL":
         if cursor is None:
@@ -348,8 +424,10 @@ def datos_certificado_desde_formulario(formulario, cursor=None, exigir_titular=F
             ).fetchone()
         if not trabajador:
             raise ValueError("Seleccione un trabajador activo del padrón actualizado.")
+    elif tipo_titular == "TERCERO":
+        tercero = datos_titular_tercero(formulario)
     elif tipo_titular not in ("", "COMITE"):
-        raise ValueError("Seleccione personal del padrón o miembro del comité.")
+        raise ValueError("Seleccione personal del padrón, tercero o miembro del comité.")
 
     if trabajador:
         dni = trabajador["dni"]
@@ -359,6 +437,14 @@ def datos_certificado_desde_formulario(formulario, cursor=None, exigir_titular=F
         cargo = trabajador["cargo"] or ""
         correo = trabajador["correo_institucional"] or trabajador["correo_personal"] or ""
         trabajador_id = trabajador["id"]
+    elif tipo_titular == "TERCERO":
+        dni = tercero["dni"]
+        apellido_paterno = tercero["apellido_paterno"]
+        apellido_materno = tercero["apellido_materno"]
+        nombres = tercero["nombres"]
+        cargo = tercero["cargo"]
+        correo = tercero["correo"]
+        trabajador_id = None
     else:
         dni = validar_documento_numerico(formulario.get("dni"))
         apellido_paterno = formulario.get("apellido_paterno", "").strip()
@@ -377,6 +463,11 @@ def datos_certificado_desde_formulario(formulario, cursor=None, exigir_titular=F
         "oficina": formulario.get("oficina", "").strip(),
         "correo": correo,
         "tipo_certificado": formulario.get("tipo_certificado", "").strip().upper(),
+        "numero_serie": formulario.get("numero_serie", "").strip(),
+        "nombre_host": formulario.get("nombre_host", "").strip(),
+        "numero_acta_entrega": formulario.get("numero_acta_entrega", "").strip(),
+        "gestora_compras_id": None,
+        "titular_tipo": tipo_titular or "REGISTRO_PREVIO",
         "trabajador_id": trabajador_id,
         "numero_resolucion": formulario.get("numero_resolucion", "").strip(),
         "fecha_inicio": validar_fecha_formulario(
@@ -396,6 +487,7 @@ def datos_certificado_desde_formulario(formulario, cursor=None, exigir_titular=F
         "token": "TOKEN",
         "certificado_digital_token": "TOKEN",
         "para_pc": "PARA PC",
+        "pc": "PARA PC",
         "certificado_digital_para_pc": "PARA PC",
     }
     datos["tipo_certificado"] = tipos_certificado.get(tipo_certificado, "")
@@ -405,6 +497,28 @@ def datos_certificado_desde_formulario(formulario, cursor=None, exigir_titular=F
         raise ValueError("Ingrese el número de resolución del miembro del comité.")
     if tipo_titular == "COMITE" and not datos["cargo"]:
         raise ValueError("Ingrese el cargo del miembro del comité.")
+    if datos["tipo_certificado"] == "TOKEN" and exigir_titular:
+        if not re.fullmatch(r"[0-9]{3}-[0-9]{4}", datos["numero_acta_entrega"]):
+            raise ValueError("Ingrese el número de acta con el formato 001-2026.")
+        if not datos["numero_serie"]:
+            raise ValueError("Ingrese el número de serie del token para generar el acta.")
+        if not datos["cargo"]:
+            raise ValueError("Ingrese el cargo del titular para generar el acta.")
+        if tipo_titular in {"TERCERO", "COMITE"}:
+            gestora_id = formulario.get("gestora_compras_id", "").strip()
+            if not re.fullmatch(r"[0-9]+", gestora_id):
+                raise ValueError("Seleccione la gestora de compras que autoriza la entrega.")
+            if cursor is None or not cursor.execute("""
+                SELECT id
+                FROM trabajadores
+                WHERE id = ? AND activo = 1
+                  AND (
+                      UPPER(COALESCE(cargo, '')) LIKE ?
+                      OR UPPER(COALESCE(cargo, '')) LIKE ?
+                  )
+            """, (int(gestora_id), *GESTORA_COMPRAS_CARGO_FILTROS)).fetchone():
+                raise ValueError("Seleccione una gestora de compras activa y válida.")
+            datos["gestora_compras_id"] = int(gestora_id)
     limites = {
         "apellido_paterno": 100,
         "apellido_materno": 100,
@@ -413,7 +527,10 @@ def datos_certificado_desde_formulario(formulario, cursor=None, exigir_titular=F
         "oficina": 150,
         "correo": 254,
         "tipo_certificado": 100,
+        "numero_serie": 150,
+        "nombre_host": 255,
         "numero_resolucion": 100,
+        "numero_acta_entrega": 8,
     }
     if any(len(datos[campo]) > limite for campo, limite in limites.items()):
         raise ValueError("Uno o más campos del certificado superan la longitud permitida.")
@@ -433,6 +550,18 @@ def buscar_certificado_duplicado(cursor, datos, certificado_id=None):
         datos["dni"], datos["tipo_certificado"],
         datos["fecha_inicio"], datos["fecha_caducidad"],
     ]
+    if certificado_id is not None:
+        consulta += " AND id != ?"
+        parametros.append(certificado_id)
+    return cursor.execute(consulta, parametros).fetchone()
+
+
+def buscar_numero_acta_duplicado(cursor, numero_acta, certificado_id=None):
+    consulta = """
+        SELECT id FROM certificados_digitales
+        WHERE numero_acta_entrega = ?
+    """
+    parametros = [numero_acta]
     if certificado_id is not None:
         consulta += " AND id != ?"
         parametros.append(certificado_id)
@@ -667,6 +796,7 @@ def admin_required(f):
 PERMISSION_MODULES = {
     "personal": "Personal",
     "prestamos": "Préstamos",
+    "bienes_patrimoniales": "Bienes Patrimoniales CAD",
     "tokens": "Gestión de certificados digitales",
     "actividades": "Actividades TI",
     "documentaria": "Gestión documentaria",
@@ -2163,6 +2293,550 @@ def inicio():
                            tokens_por_vencer=tokens_por_vencer,
                            total_documentos=total_documentos)
 
+def validar_estado_bienes_patrimoniales(payload):
+    if not isinstance(payload, dict):
+        raise ValueError("El formato del inventario patrimonial no es válido.")
+
+    assets = payload.get("assets")
+    rooms = payload.get("rooms")
+    if not isinstance(assets, list) or len(assets) > 10000:
+        raise ValueError("La lista de bienes no es válida o supera el máximo permitido.")
+    if not isinstance(rooms, dict):
+        raise ValueError("La lista de ambientes no es válida.")
+
+    floor_labels = {
+        1: "Piso 1 - Recepción, Mesa de Partes y Coordinación",
+        2: "Piso 2 - Asesoría Legal, Administración y Supervisión",
+        3: "Piso 3 - Dirección / JUT y Coordinación Técnica",
+        6: "Piso 6 - Auditorio Institucional y Archivo Central",
+    }
+    configured_floors = payload.get("floors")
+    if configured_floors is None:
+        discovered_floors = {1, 2, 3, 6}
+        for bien in assets:
+            if isinstance(bien, dict):
+                try:
+                    discovered_floors.add(int(bien.get("floor")))
+                except (TypeError, ValueError, OverflowError):
+                    pass
+        for floor_key in rooms:
+            try:
+                discovered_floors.add(int(floor_key))
+            except (TypeError, ValueError, OverflowError):
+                pass
+        configured_floors = [
+            {"number": number, "label": floor_labels.get(number, f"Piso {number}")}
+            for number in sorted(discovered_floors)
+        ]
+    if not isinstance(configured_floors, list) or not 1 <= len(configured_floors) <= 50:
+        raise ValueError("Debe configurar entre 1 y 50 pisos.")
+
+    pisos_validados = []
+    pisos_habilitados = set()
+    for piso_config in configured_floors:
+        if not isinstance(piso_config, dict):
+            raise ValueError("La configuración de uno de los pisos no es válida.")
+        numero_piso = piso_config.get("number")
+        if (
+            type(numero_piso) is not int
+            or not 1 <= numero_piso <= 100
+            or numero_piso in pisos_habilitados
+        ):
+            raise ValueError("Cada piso debe tener un número único entre 1 y 100.")
+        etiqueta_piso = str(piso_config.get("label", "")).strip()
+        if not etiqueta_piso or len(etiqueta_piso) > 120:
+            raise ValueError("La etiqueta de cada piso es obligatoria y admite hasta 120 caracteres.")
+        pisos_habilitados.add(numero_piso)
+        pisos_validados.append({"number": numero_piso, "label": etiqueta_piso})
+    pisos_validados.sort(key=lambda piso: piso["number"])
+
+    building = payload.get("building") or {}
+    if not isinstance(building, dict):
+        raise ValueError("La configuración del perímetro estructural no es válida.")
+    nombre_edificio = str(building.get("name", "Edificio UT Apurímac")).strip()
+    etiqueta_norte = str(building.get("northLabel", "NORTE")).strip()
+    if not nombre_edificio or len(nombre_edificio) > 120:
+        raise ValueError("El nombre del edificio es obligatorio y admite hasta 120 caracteres.")
+    if not etiqueta_norte or len(etiqueta_norte) > 40:
+        raise ValueError("La etiqueta de orientación es obligatoria y admite hasta 40 caracteres.")
+    try:
+        ancho_plano = float(building.get("width", 1150))
+        alto_plano = float(building.get("height", 750))
+        ancho_metros = float(building.get("widthMeters", 115))
+        alto_metros = float(building.get("heightMeters", 75))
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError("Las dimensiones del edificio deben ser numéricas.") from error
+    if (
+        not all(math.isfinite(value) for value in (ancho_plano, alto_plano, ancho_metros, alto_metros))
+        or not 400 <= ancho_plano <= 50000
+        or not 300 <= alto_plano <= 50000
+        or not ancho_plano.is_integer()
+        or not alto_plano.is_integer()
+        or not 1 <= ancho_metros <= 10000
+        or not 1 <= alto_metros <= 10000
+    ):
+        raise ValueError("El perímetro debe medir 400–50000 px por 300–50000 px y 1–10000 m por lado.")
+    edificio_validado = {
+        "name": nombre_edificio,
+        "width": int(ancho_plano),
+        "height": int(alto_plano),
+        "widthMeters": ancho_metros,
+        "heightMeters": alto_metros,
+        "northLabel": etiqueta_norte,
+    }
+
+    campos_bien = {
+        "id": 100,
+        "code": 100,
+        "title": 250,
+        "type": 50,
+        "brand": 120,
+        "model": 120,
+        "serial": 150,
+        "user": 180,
+        "condition": 30,
+        "room": 150,
+        "notes": 1000,
+    }
+    ids_bienes = set()
+    bienes_validados = []
+    for bien in assets:
+        if not isinstance(bien, dict):
+            raise ValueError("Uno de los bienes tiene un formato no válido.")
+        bien_id = str(bien.get("id", "")).strip()
+        if not bien_id or len(bien_id) > campos_bien["id"] or bien_id in ids_bienes:
+            raise ValueError("Cada bien debe tener un identificador único.")
+        ids_bienes.add(bien_id)
+        floor_value = bien.get("floor")
+        placed = bien.get("placed")
+        try:
+            if isinstance(floor_value, bool):
+                raise ValueError
+            piso = int(floor_value)
+            x = float(bien.get("x", 0))
+            y = float(bien.get("y", 0))
+            rotation = float(bien.get("rotation", 0))
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError("La ubicación de uno de los bienes no es válida.") from error
+        if (
+            piso not in pisos_habilitados
+            or (isinstance(floor_value, float) and not floor_value.is_integer())
+            or not isinstance(placed, bool)
+            or not all(math.isfinite(value) for value in (x, y, rotation))
+        ):
+            raise ValueError("El piso o la ubicación de uno de los bienes no es válida.")
+        if abs(x) > 50000 or abs(y) > 50000 or abs(rotation) > 3600:
+            raise ValueError("La ubicación de uno de los bienes supera el rango permitido.")
+
+        bien_validado = {
+            "id": bien_id,
+            "floor": piso,
+            "x": x,
+            "y": y,
+            "rotation": rotation,
+            "placed": placed,
+        }
+        for campo, limite in campos_bien.items():
+            if campo == "id":
+                continue
+            valor = str(bien.get(campo, "") or "").strip()
+            if len(valor) > limite:
+                raise ValueError(f"El campo {campo} de uno de los bienes supera el límite permitido.")
+            bien_validado[campo] = valor
+        equipo_id = bien.get("equipo_id")
+        if equipo_id is not None and (
+            type(equipo_id) is not int or equipo_id <= 0
+        ):
+            raise ValueError("El identificador del equipo vinculado no es válido.")
+        catalog_dirty = bien.get("catalog_dirty", False)
+        if not isinstance(catalog_dirty, bool):
+            raise ValueError("El indicador de cambios del catálogo no es válido.")
+        bien_validado["equipo_id"] = equipo_id
+        bien_validado["catalog_dirty"] = catalog_dirty
+        bienes_validados.append(bien_validado)
+
+    ambientes_validados = {}
+    for piso_key, ambientes in rooms.items():
+        try:
+            piso = int(piso_key)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError("Se recibió un piso no válido para los ambientes.") from error
+        if piso not in pisos_habilitados or not isinstance(ambientes, list) or len(ambientes) > 100:
+            raise ValueError("La lista de ambientes de un piso no es válida.")
+        lista_ambientes = []
+        ids_ambientes = set()
+        for ambiente in ambientes:
+            if not isinstance(ambiente, dict):
+                raise ValueError("Uno de los ambientes tiene un formato no válido.")
+            ambiente_id = str(ambiente.get("id", "")).strip()
+            nombre = str(ambiente.get("name", "")).strip()
+            color = str(ambiente.get("color", "")).strip()
+            if not ambiente_id or len(ambiente_id) > 100 or ambiente_id in ids_ambientes:
+                raise ValueError("Cada ambiente debe tener un identificador único.")
+            ids_ambientes.add(ambiente_id)
+            if not nombre or len(nombre) > 150:
+                raise ValueError("El nombre de un ambiente está vacío o supera el límite permitido.")
+            if not re.fullmatch(r"border-[a-z]+-\d+(?:/\d+)? bg-[a-z]+-\d+(?:/\d+)?", color):
+                raise ValueError("El color de uno de los ambientes no es válido.")
+            try:
+                x = float(ambiente.get("x"))
+                y = float(ambiente.get("y"))
+                width = float(ambiente.get("width"))
+                height = float(ambiente.get("height"))
+            except (TypeError, ValueError, OverflowError) as error:
+                raise ValueError("La ubicación de uno de los ambientes no es válida.") from error
+            if (
+                not all(math.isfinite(value) for value in (x, y, width, height))
+                or abs(x) > 50000
+                or abs(y) > 50000
+                or width <= 0
+                or height <= 0
+                or width > 50000
+                or height > 50000
+            ):
+                raise ValueError("La ubicación de uno de los ambientes supera el rango permitido.")
+            lista_ambientes.append({
+                "id": ambiente_id,
+                "name": nombre,
+                "x": x,
+                "y": y,
+                "width": width,
+                "height": height,
+                "color": color,
+            })
+        ambientes_validados[str(piso)] = lista_ambientes
+
+    for piso in pisos_habilitados:
+        ambientes_validados.setdefault(str(piso), [])
+    return {
+        "assets": bienes_validados,
+        "rooms": ambientes_validados,
+        "floors": pisos_validados,
+        "building": edificio_validado,
+    }
+
+def _leer_estado_bienes_patrimoniales(conn):
+    fila = conn.execute(
+        "SELECT estado_json, version FROM bienes_patrimoniales_estado WHERE id = 1"
+    ).fetchone()
+    if not fila:
+        return None
+    try:
+        return {
+            "state": json.loads(fila["estado_json"]),
+            "version": fila["version"],
+        }
+    except (TypeError, ValueError) as error:
+        app.logger.exception("No se pudo interpretar el estado de bienes patrimoniales.")
+        raise RuntimeError("El estado guardado del inventario patrimonial está dañado.") from error
+
+
+def _tipo_equipo_para_cad(descripcion):
+    texto = unicodedata.normalize("NFD", str(descripcion or "").lower())
+    texto = "".join(caracter for caracter in texto if unicodedata.category(caracter) != "Mn")
+    tipos = (
+        (("cpu", "computadora", "unidad central", "pc "), "pc"),
+        (("monitor", "pantalla"), "monitor"),
+        (("teclado", "keyboard"), "teclado"),
+        (("laptop", "portatil", "notebook"), "laptop"),
+        (("impresora", "multifuncional"), "impresora"),
+        (("escritorio", "mesa"), "escritorio"),
+        (("silla", "sillon"), "silla"),
+        (("archivador", "estante"), "archivador"),
+        (("switch", "router", "servidor"), "switch"),
+        (("proyector",), "proyector"),
+    )
+    return next(
+        (tipo for palabras, tipo in tipos if any(palabra in texto for palabra in palabras)),
+        "otro",
+    )
+
+
+def _bienes_cad_desde_catalogo(conn, estado_legacy=None):
+    ubicaciones = {
+        fila["equipo_id"]: fila
+        for fila in conn.execute(
+            "SELECT equipo_id, piso, x, y, rotacion, ambiente, en_plano "
+            "FROM bienes_patrimoniales_ubicaciones"
+        ).fetchall()
+    }
+    legado_por_codigo = {}
+    if isinstance(estado_legacy, dict):
+        for bien in estado_legacy.get("assets", []):
+            if isinstance(bien, dict):
+                codigo = normalizar_identificador_equipo(bien.get("code"))
+                if codigo:
+                    legado_por_codigo.setdefault(codigo, bien)
+
+    filas = conn.execute("""
+        SELECT e.id, e.codigo_margesi, e.codigo_interno, e.descripcion,
+               e.tipo_equipo, e.marca, e.modelo, e.serie_medidas, e.numero_serie,
+               e.estado_conservacion, e.observaciones, e.estado,
+               p.id AS prestamo_id,
+               TRIM(COALESCE(t.nombres, '') || ' ' ||
+                    COALESCE(t.apellido_paterno, '') || ' ' ||
+                    COALESCE(t.apellido_materno, '')) AS custodio
+        FROM equipos e
+        LEFT JOIN prestamos p ON p.equipo_id = e.id AND p.estado = 'ACTIVO'
+        LEFT JOIN trabajadores t ON t.id = p.trabajador_id
+        WHERE e.categoria = 'MOBILIARIO'
+        ORDER BY e.id
+    """).fetchall()
+
+    resultado = []
+    for fila in filas:
+        equipo_id = fila["id"]
+        codigo = fila["codigo_margesi"] or fila["codigo_interno"] or ""
+        legacy = legado_por_codigo.get(normalizar_identificador_equipo(codigo), {})
+        ubicacion = ubicaciones.get(equipo_id)
+        custodio = fila["custodio"] or ""
+        responsable = custodio or (
+            "EN ALMACÉN" if fila["estado"] == "EN ALMACEN"
+            else fila["estado"] or "SIN ASIGNAR"
+        )
+        piso = (
+            ubicacion["piso"] if ubicacion
+            else legacy.get("floor", 1)
+        )
+        try:
+            piso = int(piso)
+        except (TypeError, ValueError, OverflowError):
+            piso = 1
+        resultado.append({
+            "id": f"equipo_{equipo_id}",
+            "equipo_id": equipo_id,
+            "code": codigo,
+            "title": fila["descripcion"] or fila["tipo_equipo"] or "Bien patrimonial",
+            "type": _tipo_equipo_para_cad(fila["descripcion"] or fila["tipo_equipo"]),
+            "brand": fila["marca"] or "",
+            "model": fila["modelo"] or "",
+            "serial": fila["serie_medidas"] or fila["numero_serie"] or "",
+            "user": responsable,
+            "loan_status": fila["estado"] or "EN ALMACEN",
+            "prestamo_id": fila["prestamo_id"],
+            "condition": fila["estado_conservacion"] or "BUENO",
+            "room": ubicacion["ambiente"] if ubicacion else legacy.get("room", ""),
+            "placed": bool(ubicacion["en_plano"]) if ubicacion else bool(legacy.get("placed", False)),
+            "x": ubicacion["x"] if ubicacion else legacy.get("x", 0),
+            "y": ubicacion["y"] if ubicacion else legacy.get("y", 0),
+            "rotation": ubicacion["rotacion"] if ubicacion else legacy.get("rotation", 0),
+            "floor": piso,
+            "notes": fila["observaciones"] or "",
+        })
+    return resultado
+
+
+def _guardar_bienes_cad(conn, estado, usuario_id):
+    for bien in estado["assets"]:
+        equipo_id = bien["equipo_id"]
+        if bien["catalog_dirty"]:
+            codigo = bien["code"].strip()
+            descripcion = bien["title"].strip()
+            if not codigo or not descripcion:
+                raise ValueError("El código y la descripción son obligatorios para guardar un bien en MOBILIARIO.")
+            if len(codigo) > 100 or len(descripcion) > 250:
+                raise ValueError("El código o la descripción superan el límite permitido.")
+            if buscar_equipo_por_codigo(conn.cursor(), codigo, equipo_id):
+                raise ValueError(f"El código {codigo} ya existe en el inventario compartido.")
+
+            if equipo_id is None:
+                cursor = conn.execute("""
+                    INSERT INTO equipos (
+                        codigo_margesi, codigo_interno, categoria, tipo_equipo, descripcion,
+                        marca, modelo, serie_medidas, numero_serie, estado_conservacion,
+                        observaciones, estado
+                    )
+                    VALUES (?, ?, 'MOBILIARIO', ?, ?, ?, ?, ?, ?, ?, ?, 'EN ALMACEN')
+                """, (
+                    codigo, codigo, descripcion, descripcion,
+                    bien["brand"], bien["model"], bien["serial"], bien["serial"],
+                    bien["condition"] or "BUENO", bien["notes"],
+                ))
+                equipo_id = cursor.lastrowid
+                bien["equipo_id"] = equipo_id
+            else:
+                equipo = conn.execute(
+                    "SELECT categoria FROM equipos WHERE id = ?",
+                    (equipo_id,),
+                ).fetchone()
+                if not equipo or equipo["categoria"] != "MOBILIARIO":
+                    raise ValueError("El bien vinculado ya no pertenece al inventario de MOBILIARIO.")
+                conn.execute("""
+                    UPDATE equipos
+                    SET codigo_margesi = ?, codigo_interno = ?, tipo_equipo = ?,
+                        descripcion = ?, marca = ?, modelo = ?, serie_medidas = ?,
+                        numero_serie = ?, estado_conservacion = ?, observaciones = ?
+                    WHERE id = ?
+                """, (
+                    codigo, codigo, descripcion, descripcion, bien["brand"], bien["model"],
+                    bien["serial"], bien["serial"], bien["condition"] or "BUENO",
+                    bien["notes"], equipo_id,
+                ))
+
+        if equipo_id is not None:
+            equipo = conn.execute(
+                "SELECT categoria FROM equipos WHERE id = ?",
+                (equipo_id,),
+            ).fetchone()
+            if not equipo or equipo["categoria"] != "MOBILIARIO":
+                raise ValueError("El bien vinculado ya no pertenece al inventario de MOBILIARIO.")
+            conn.execute("""
+                INSERT INTO bienes_patrimoniales_ubicaciones (
+                    equipo_id, piso, x, y, rotacion, ambiente, en_plano
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(equipo_id) DO UPDATE SET
+                    piso = excluded.piso,
+                    x = excluded.x,
+                    y = excluded.y,
+                    rotacion = excluded.rotacion,
+                    ambiente = excluded.ambiente,
+                    en_plano = excluded.en_plano
+            """, (
+                equipo_id, bien["floor"], bien["x"], bien["y"], bien["rotation"],
+                bien["room"], int(bien["placed"]),
+            ))
+
+    estado_persistido = dict(estado)
+    estado_persistido["assets"] = []
+    estado_previo = _leer_estado_bienes_patrimoniales(conn)
+    if estado_previo:
+        legacy_assets = estado_previo["state"].get("legacy_assets")
+        if not isinstance(legacy_assets, list):
+            legacy_assets = estado_previo["state"].get("assets", [])
+        if legacy_assets:
+            estado_persistido["legacy_assets"] = legacy_assets
+    estado_json = json.dumps(estado_persistido, ensure_ascii=False, separators=(",", ":"))
+    conn.execute("""
+        INSERT INTO bienes_patrimoniales_estado (
+            id, estado_json, version, actualizado_por, actualizado_el
+        )
+        VALUES (1, ?, 1, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(id) DO UPDATE SET
+            estado_json = excluded.estado_json,
+            version = bienes_patrimoniales_estado.version + 1,
+            actualizado_por = excluded.actualizado_por,
+            actualizado_el = CURRENT_TIMESTAMP
+    """, (estado_json, usuario_id))
+
+
+@app.route("/bienes-patrimoniales")
+@permiso_requerido("bienes_patrimoniales", "ver")
+@login_required
+def bienes_patrimoniales():
+    return render_template(
+        "bienes_patrimoniales.html",
+        puede_modificar=usuario_tiene_permiso("bienes_patrimoniales", "modificar"),
+        puede_modificar_inventario=usuario_tiene_permiso("prestamos", "modificar"),
+    )
+
+@app.route("/api/bienes-patrimoniales/estado", methods=["GET", "POST"])
+@login_required
+def api_bienes_patrimoniales_estado():
+    if request.method == "GET":
+        if not usuario_tiene_permiso("bienes_patrimoniales", "ver"):
+            return jsonify(error="No tiene permiso para consultar el inventario patrimonial."), 403
+        conn = get_db()
+        try:
+            estado_guardado = _leer_estado_bienes_patrimoniales(conn)
+            if not estado_guardado:
+                return jsonify(
+                    state=None,
+                    assets=_bienes_cad_desde_catalogo(conn),
+                    version=0,
+                )
+            estado_guardado["state"]["assets"] = _bienes_cad_desde_catalogo(
+                conn, estado_guardado["state"]
+            )
+            return jsonify(**estado_guardado)
+        finally:
+            conn.close()
+
+    if not usuario_tiene_permiso("bienes_patrimoniales", "modificar"):
+        return jsonify(error="No tiene permiso para modificar el inventario patrimonial."), 403
+    payload = request.get_json(silent=True)
+    try:
+        estado = validar_estado_bienes_patrimoniales(payload)
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    if any(bien["catalog_dirty"] for bien in estado["assets"]) and not usuario_tiene_permiso(
+        "prestamos", "modificar"
+    ):
+        return jsonify(
+            error="Se requiere permiso para modificar Préstamos / Mobiliario al editar los datos del inventario."
+        ), 403
+    version = payload.get("version") if isinstance(payload, dict) else None
+    if type(version) is not int or version < 1:
+        return jsonify(error="La versión del inventario no es válida. Recargue la página."), 400
+
+    conn = get_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        estado_actual = _leer_estado_bienes_patrimoniales(conn)
+        if not estado_actual or estado_actual["version"] != version:
+            conn.rollback()
+            return jsonify(
+                error="Otro usuario actualizó el inventario. Recargue la página para evitar sobrescribir sus cambios."
+            ), 409
+        _guardar_bienes_cad(conn, estado, session.get("usuario_id"))
+        conn.commit()
+        estado_guardado = _leer_estado_bienes_patrimoniales(conn)
+        estado_guardado["state"]["assets"] = _bienes_cad_desde_catalogo(
+            conn, estado_guardado["state"]
+        )
+        return jsonify(
+            **estado_guardado,
+            asset_ids={
+                bien["id"]: bien["equipo_id"]
+                for bien in estado["assets"]
+                if bien["equipo_id"] is not None
+            },
+        )
+    except ValueError as error:
+        conn.rollback()
+        return jsonify(error=str(error)), 400
+    finally:
+        conn.close()
+
+@app.route("/api/bienes-patrimoniales/inicializar", methods=["POST"])
+@login_required
+def api_inicializar_bienes_patrimoniales():
+    if not usuario_tiene_permiso("bienes_patrimoniales", "modificar"):
+        return jsonify(error="No tiene permiso para inicializar el inventario patrimonial."), 403
+    try:
+        estado = validar_estado_bienes_patrimoniales(request.get_json(silent=True))
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    if any(bien["catalog_dirty"] for bien in estado["assets"]) and not usuario_tiene_permiso(
+        "prestamos", "modificar"
+    ):
+        return jsonify(
+            error="Se requiere permiso para modificar Préstamos / Mobiliario al editar los datos del inventario."
+        ), 403
+
+    conn = get_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        existente = _leer_estado_bienes_patrimoniales(conn)
+        if existente:
+            conn.rollback()
+            existente["state"]["assets"] = _bienes_cad_desde_catalogo(
+                conn, existente["state"]
+            )
+            return jsonify(**existente)
+        _guardar_bienes_cad(conn, estado, session.get("usuario_id"))
+        conn.commit()
+        estado_guardado = _leer_estado_bienes_patrimoniales(conn)
+        estado_guardado["state"]["assets"] = _bienes_cad_desde_catalogo(
+            conn, estado_guardado["state"]
+        )
+        return jsonify(**estado_guardado)
+    except ValueError as error:
+        conn.rollback()
+        return jsonify(error=str(error)), 400
+    finally:
+        conn.close()
+
 # ================= BIBLIOTECA VIRTUAL PAE UT APURIMAC =================
 @app.route("/biblioteca")
 @permiso_requerido("biblioteca", "ver")
@@ -2358,6 +3032,156 @@ def exportar_biblioteca_excel():
     return send_file(buffer, as_attachment=True, download_name=f"Biblioteca_Virtual_PAE_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx", mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 # ================= MÓDULO: MONITOR DE SGD (HISTORIAL POR FECHAS DE CORTE EN BD) =================
+def inicio_periodo_sgd(fecha, frecuencia):
+    if frecuencia == "ANUAL":
+        return date(fecha.year, 1, 1)
+    if frecuencia == "MENSUAL":
+        return date(fecha.year, fecha.month, 1)
+    return date(fecha.year, fecha.month, 1 if fecha.day <= 15 else 16)
+
+
+def siguiente_periodo_sgd(inicio, frecuencia):
+    if frecuencia == "ANUAL":
+        return date(inicio.year + 1, 1, 1)
+    if frecuencia == "MENSUAL":
+        return date(inicio.year + (inicio.month == 12), inicio.month % 12 + 1, 1)
+    if inicio.day == 1:
+        return date(inicio.year, inicio.month, 16)
+    return siguiente_periodo_sgd(date(inicio.year, inicio.month, 1), "MENSUAL")
+
+
+def etiqueta_periodo_sgd(inicio, frecuencia):
+    if frecuencia == "ANUAL":
+        return str(inicio.year)
+    if frecuencia == "MENSUAL":
+        return inicio.strftime("%m/%Y")
+    fin_quincena = (
+        15 if inicio.day == 1
+        else (siguiente_periodo_sgd(inicio, frecuencia) - timedelta(days=1)).day
+    )
+    return f"{inicio.day:02d}-{fin_quincena:02d}/{inicio.month:02d}/{inicio.year}"
+
+
+def construir_dashboard_sgd(cortes, fecha_inicio, fecha_fin, frecuencia):
+    cortes_por_periodo = {}
+    cortes_detalle = []
+    cortes_validos = 0
+    for corte in cortes:
+        try:
+            fecha_corte = datetime.strptime(corte["fecha_corte"], "%d/%m/%Y %H:%M")
+        except (TypeError, ValueError):
+            app.logger.warning("Se omitió el corte SGD %s por fecha inválida.", corte["id"])
+            continue
+        if not fecha_inicio <= fecha_corte.date() <= fecha_fin:
+            continue
+
+        cortes_validos += 1
+        periodo = inicio_periodo_sgd(fecha_corte.date(), frecuencia)
+        detalle = {
+            "id": corte["id"],
+            "tipo": corte["tipo_estado"],
+            "fecha": fecha_corte,
+            "fecha_iso": fecha_corte.isoformat(timespec="minutes"),
+            "fecha_texto": fecha_corte.strftime("%d/%m/%Y %H:%M"),
+            "total": corte["gran_total"],
+            "trabajadores": corte["total_trabajadores"],
+            "archivo": corte["archivo_origen"] or "",
+            "periodo": etiqueta_periodo_sgd(periodo, frecuencia),
+            "variacion": None,
+            "variacion_porcentaje": None,
+        }
+        cortes_detalle.append(detalle)
+        por_tipo = cortes_por_periodo.setdefault(periodo, {})
+        candidato = {
+            "id": corte["id"],
+            "fecha": fecha_corte,
+            "total": corte["gran_total"],
+        }
+        existente = por_tipo.get(corte["tipo_estado"])
+        if not existente or (fecha_corte, corte["id"]) > (existente["fecha"], existente["id"]):
+            por_tipo[corte["tipo_estado"]] = candidato
+
+    cortes_detalle.sort(key=lambda corte: (corte["fecha"], corte["id"]))
+    historial_tipo = {"NO_LEIDOS": [], "RECIBIDOS": []}
+    for corte in cortes_detalle:
+        previos = historial_tipo[corte["tipo"]]
+        if previos:
+            anterior = previos[-1]["total"]
+            corte["variacion"] = corte["total"] - anterior
+            corte["variacion_porcentaje"] = (
+                round(corte["variacion"] / anterior * 100, 1)
+                if anterior else None
+            )
+        previos.append(corte)
+
+    filas = []
+    periodo = inicio_periodo_sgd(fecha_inicio, frecuencia)
+    periodo_fin = inicio_periodo_sgd(fecha_fin, frecuencia)
+    while periodo <= periodo_fin:
+        cortes_periodo = cortes_por_periodo.get(periodo, {})
+        filas.append({
+            "inicio": periodo,
+            "etiqueta": etiqueta_periodo_sgd(periodo, frecuencia),
+            "no_leidos": cortes_periodo.get("NO_LEIDOS", {}).get("total"),
+            "recibidos": cortes_periodo.get("RECIBIDOS", {}).get("total"),
+            "fecha_no_leidos": cortes_periodo.get("NO_LEIDOS", {}).get("fecha"),
+            "fecha_recibidos": cortes_periodo.get("RECIBIDOS", {}).get("fecha"),
+        })
+        periodo = siguiente_periodo_sgd(periodo, frecuencia)
+
+    variaciones = {"NO_LEIDOS": [], "RECIBIDOS": []}
+    for fila in filas:
+        for tipo, clave in (("NO_LEIDOS", "no_leidos"), ("RECIBIDOS", "recibidos")):
+            total = fila[clave]
+            variacion = None
+            anteriores = variaciones[tipo]
+            if total is not None and anteriores:
+                anterior = anteriores[-1]
+                variacion = {
+                    "cantidad": total - anterior,
+                    "porcentaje": round((total - anterior) / anterior * 100, 1) if anterior else None,
+                }
+            fila[f"variacion_{clave}"] = variacion
+            if total is not None:
+                anteriores.append(total)
+
+    resumen = {}
+    for tipo, clave in (("NO_LEIDOS", "no_leidos"), ("RECIBIDOS", "recibidos")):
+        valores = historial_tipo[tipo]
+        totales = [corte["total"] for corte in valores]
+        aumentos = sum(1 for corte in valores if corte["variacion"] is not None and corte["variacion"] > 0)
+        disminuciones = sum(1 for corte in valores if corte["variacion"] is not None and corte["variacion"] < 0)
+        resumen[tipo] = {
+            "actual": valores[-1]["total"] if valores else None,
+            "anterior": valores[-2]["total"] if len(valores) > 1 else None,
+            "primero": valores[0]["total"] if valores else None,
+            "maximo": max(totales, default=None),
+            "minimo": min(totales, default=None),
+            "promedio": round(sum(totales) / len(totales), 1) if totales else None,
+            "periodo_actual": valores[-1]["fecha_texto"] if valores else None,
+            "cortes": len(valores),
+            "aumentos": aumentos,
+            "disminuciones": disminuciones,
+        }
+        actual = resumen[tipo]["actual"]
+        primero = resumen[tipo]["primero"]
+        resumen[tipo]["variacion"] = (
+            actual - primero if actual is not None and primero is not None else None
+        )
+        resumen[tipo]["variacion_porcentaje"] = (
+            round((actual - primero) / primero * 100, 1)
+            if actual is not None and primero else None
+        )
+
+    return {
+        "filas": filas,
+        "cortes": cortes_detalle,
+        "resumen": resumen,
+        "cortes_validos": cortes_validos,
+        "frecuencia": frecuencia,
+    }
+
+
 @app.route("/sgd")
 @permiso_requerido("sgd", "ver")
 @login_required
@@ -2423,6 +3247,60 @@ def ver_sgd():
                            puede_modificar_sgd=usuario_tiene_permiso("sgd", "modificar"),
                            fecha_corte=fecha_corte_defecto,
                            fecha_corte_input=fecha_corte_input)
+
+
+@app.route("/sgd/analisis")
+@permiso_requerido("sgd", "ver")
+@login_required
+def dashboard_sgd():
+    frecuencia = request.args.get("frecuencia", "MENSUAL").upper()
+    if frecuencia not in {"QUINCENAL", "MENSUAL", "ANUAL"}:
+        frecuencia = "MENSUAL"
+
+    conn = get_db()
+    cortes = conn.execute("""
+        SELECT id, tipo_estado, fecha_corte, gran_total, total_trabajadores, archivo_origen
+        FROM reportes_sgd_cortes
+        WHERE tipo_estado IN ('NO_LEIDOS', 'RECIBIDOS')
+        ORDER BY id
+    """).fetchall()
+    conn.close()
+
+    fechas_disponibles = []
+    for corte in cortes:
+        try:
+            fechas_disponibles.append(
+                datetime.strptime(corte["fecha_corte"], "%d/%m/%Y %H:%M").date()
+            )
+        except (TypeError, ValueError):
+            app.logger.warning("Se omitió la fecha inválida del corte SGD %s.", corte["id"])
+
+    hoy = date.today()
+    fecha_inicio_default = min(fechas_disponibles, default=hoy)
+    fecha_fin_default = max(fechas_disponibles, default=hoy)
+    try:
+        fecha_inicio = date.fromisoformat(request.args.get("desde", ""))
+    except ValueError:
+        fecha_inicio = fecha_inicio_default
+    try:
+        fecha_fin = date.fromisoformat(request.args.get("hasta", ""))
+    except ValueError:
+        fecha_fin = fecha_fin_default
+
+    if fecha_inicio > fecha_fin:
+        fecha_inicio, fecha_fin = fecha_fin, fecha_inicio
+
+    analisis = construir_dashboard_sgd(cortes, fecha_inicio, fecha_fin, frecuencia)
+    return render_template(
+        "sgd_dashboard.html",
+        analisis=analisis,
+        frecuencia=frecuencia,
+        fecha_inicio=fecha_inicio.isoformat(),
+        fecha_fin=fecha_fin.isoformat(),
+        fecha_inicio_default=fecha_inicio_default.isoformat(),
+        fecha_fin_default=fecha_fin_default.isoformat(),
+    )
+
 
 @app.route("/sgd/configurar-antiguedad", methods=["POST"])
 @permiso_requerido("sgd", "modificar")
@@ -3330,6 +4208,149 @@ def exportar_documentos_excel():
     nombre_descarga = f"Documentos_Gestion_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
     return send_file(buffer, as_attachment=True, download_name=nombre_descarga, mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
+# ================= MÓDULO: ANALISTA DE CONEXIONES DOCUMENTALES =================
+def render_analista_documental(answer=None, question="", page_error=None):
+    servicios = graph_rag_check_services()
+    documentos = []
+    relaciones = []
+    if servicios["neo4j"]:
+        try:
+            documentos, relaciones = graph_rag_list_data(
+                session.get("usuario_id"),
+                is_admin=session.get("rol") == "ADMIN",
+            )
+            relacionados = {
+                document_id
+                for relacion in relaciones
+                for document_id in (
+                    relacion["source_id"],
+                    relacion["target_id"],
+                )
+            }
+            for documento in documentos:
+                documento["isolated"] = documento["id"] not in relacionados
+        except GraphRAGError as error:
+            servicios["messages"].append(str(error))
+    return render_template(
+        "analista_documental.html",
+        servicios=servicios,
+        source_dir=GRAPHRAG_SOURCE_DIR,
+        documentos=documentos,
+        relaciones=relaciones,
+        answer=answer,
+        question=question,
+        page_error=page_error,
+        graph_stats={
+            "documents": len(documentos),
+            "connections": len(relaciones),
+            "isolated": sum(1 for documento in documentos if documento.get("isolated")),
+        },
+    )
+
+
+@app.route("/analista-documental")
+@permiso_requerido("documentaria", "ver")
+def analista_documental():
+    return render_analista_documental()
+
+
+@app.route(
+    "/analista-documental/documento/<document_id>/contenido",
+    methods=["GET"],
+)
+@permiso_requerido("documentaria", "ver")
+def contenido_documento_graph_rag(document_id):
+    try:
+        documento = graph_rag_get_document_content(
+            document_id,
+            session.get("usuario_id"),
+            is_admin=session.get("rol") == "ADMIN",
+        )
+    except GraphRAGError as error:
+        return jsonify(error=str(error)), 503
+    if documento is None:
+        return jsonify(error="No se encontró el documento o no tiene acceso."), 404
+    return jsonify(documento)
+
+
+@app.route(
+    "/analista-documental/documento/<document_id>/analizar",
+    methods=["POST"],
+)
+@permiso_requerido("documentaria", "ver")
+def analizar_documento_graph_rag(document_id):
+    try:
+        documento = graph_rag_get_document_content(
+            document_id,
+            session.get("usuario_id"),
+            is_admin=session.get("rol") == "ADMIN",
+        )
+        if documento is None:
+            return jsonify(error="No se encontró el documento o no tiene acceso."), 404
+        if not documento["content"]:
+            return jsonify(
+                error="El documento no tiene texto extraíble; requiere OCR antes del análisis."
+            ), 422
+        analisis = graph_rag_analyze_document_content(documento)
+    except GraphRAGError as error:
+        return jsonify(error=str(error)), 503
+    return jsonify(analisis)
+
+
+@app.route("/analista-documental/procesar", methods=["POST"])
+@permiso_requerido("documentaria", "modificar")
+def procesar_documentos_graph_rag():
+    try:
+        resultado = graph_rag_process_documents(
+            session.get("usuario_id"),
+            GRAPHRAG_SOURCE_DIR,
+            after_path=session.get("graph_rag_cursor"),
+        )
+    except GraphRAGError as error:
+        return render_analista_documental(page_error=str(error)), 503
+
+    procesados = len(resultado["processed"])
+    omitidos = len(resultado["skipped"])
+    flash(
+        f"Análisis terminado: {procesados} documento(s) analizado(s), "
+        f"{omitidos} ya estaban actualizados y "
+        f"{len(resultado['errors'])} con errores.",
+        "success" if not resultado["errors"] else "warning",
+    )
+    if resultado.get("pending"):
+        session["graph_rag_cursor"] = resultado.get("cursor", "")
+        flash(
+            f"Quedan {resultado['pending']} documento(s) para las siguientes ejecuciones.",
+            "info",
+        )
+    else:
+        session.pop("graph_rag_cursor", None)
+    for item in resultado["processed"]:
+        if item.get("warning"):
+            flash(f"{item['name']}: {item['warning']}", "warning")
+    for item in resultado["errors"][:5]:
+        flash(f"{item['name']}: {item['error']}", "danger")
+    return redirect(url_for("analista_documental"))
+
+
+@app.route("/analista-documental/consultar", methods=["POST"])
+@permiso_requerido("documentaria", "ver")
+def consultar_graph_rag():
+    question = request.form.get("pregunta", "")
+    try:
+        answer = graph_rag_answer_question(
+            question,
+            session.get("usuario_id"),
+            is_admin=session.get("rol") == "ADMIN",
+        )
+    except GraphRAGError as error:
+        return render_analista_documental(
+            question=question,
+            page_error=str(error),
+        ), 503
+    return render_analista_documental(answer=answer, question=question)
+
+
 # ================= MÓDULO: REGISTRO DE ACTIVIDADES (SOPORTE TI) =================
 @app.route("/actividades")
 @permiso_requerido("actividades", "ver")
@@ -3345,7 +4366,15 @@ def ver_actividades():
     cursor = conn.cursor()
 
     propietario_sql, propietario_params = filtro_propietario()
-    base_query = f"SELECT * FROM actividades_soporte WHERE {propietario_sql}"
+    base_query = f"""
+        SELECT actividades_soporte.*,
+               EXISTS(
+                   SELECT 1 FROM certificados_digitales
+                   WHERE certificados_digitales.actividad_id = actividades_soporte.id
+               ) AS certificado_digital_registrado
+        FROM actividades_soporte
+        WHERE {propietario_sql}
+    """
     params = list(propietario_params)
 
     if filtro_estado != "TODOS":
@@ -3390,6 +4419,9 @@ def ver_actividades():
         
         item["google_calendar_url"] = f"https://calendar.google.com/calendar/render?action=TEMPLATE&text={titulo_enc}&dates={start_iso}/{end_iso}&details={detalles_enc}&location=UTI%20-%20UT%20Apurimac"
         item["codigo_control"] = codigo_control_actividad(item["id"])
+        item["es_solicitud_certificado_digital"] = es_solicitud_certificado_digital(
+            item["categoria"]
+        )
         actividades.append(item)
 
     trabajadores = cursor.execute("""
@@ -3414,6 +4446,15 @@ def ver_actividades():
     ahora_dt = datetime.now()
     hora_actual = ahora_dt.strftime("%H:%M")
     hora_fin_estimada = (ahora_dt + timedelta(hours=1)).strftime("%H:%M")
+    fecha_inicio_certificado = date.today()
+    try:
+        fecha_caducidad_sugerida = fecha_inicio_certificado.replace(
+            year=fecha_inicio_certificado.year + 1
+        )
+    except ValueError:
+        fecha_caducidad_sugerida = fecha_inicio_certificado.replace(
+            year=fecha_inicio_certificado.year + 1, day=28
+        )
     conn.close()
 
     return render_template("actividades.html",
@@ -3430,6 +4471,7 @@ def ver_actividades():
                            total_completadas=total_completadas,
                            total_general=total_general,
                            hoy=datetime.now().strftime("%Y-%m-%d"),
+                           fecha_caducidad_sugerida=fecha_caducidad_sugerida.isoformat(),
                            hora_actual=hora_actual,
                            hora_fin_estimada=hora_fin_estimada)
 
@@ -3447,6 +4489,10 @@ def nueva_actividad():
         validar_campos_actividad(titulo, descripcion, categoria, area, prioridad, estado)
     except ValueError as error:
         flash(str(error), "warning")
+        return redirect(url_for("ver_actividades"))
+    es_certificado_digital = es_solicitud_certificado_digital(categoria)
+    if es_certificado_digital and estado == "COMPLETADA":
+        flash("Complete las solicitudes de token o certificado desde el flujo de cierre de la tarea.", "warning")
         return redirect(url_for("ver_actividades"))
     try:
         fecha_prog = validar_fecha_formulario(
@@ -3480,15 +4526,76 @@ def nueva_actividad():
 
     conn = get_db()
     cursor = conn.cursor()
+    trabajador_solicitante_id = request.form.get("trabajador_solicitante_id", "").strip()
+    if trabajador_solicitante_id:
+        if not re.fullmatch(r"[0-9]+", trabajador_solicitante_id) or not cursor.execute(
+            "SELECT id FROM trabajadores WHERE id = ? AND activo = 1",
+            (int(trabajador_solicitante_id),),
+        ).fetchone():
+            conn.close()
+            flash("Seleccione un trabajador activo válido del padrón.", "warning")
+            return redirect(url_for("ver_actividades"))
+    titular_tipo = ""
+    titular_trabajador_id = None
+    datos_titular = {
+        "dni": "", "apellido_paterno": "", "apellido_materno": "",
+        "nombres": "", "cargo": "", "oficina": "", "correo": "",
+    }
+    if es_certificado_digital:
+        titular_tipo = request.form.get("titular_tipo", "").strip().upper()
+        if titular_tipo not in {"PERSONAL", "TERCERO"}:
+            conn.close()
+            flash("Indique si el titular del certificado es personal de planta o un tercero.", "warning")
+            return redirect(url_for("ver_actividades"))
+        if titular_tipo == "PERSONAL":
+            trabajador_id = request.form.get("titular_trabajador_id", "").strip()
+            if not re.fullmatch(r"[0-9]+", trabajador_id):
+                conn.close()
+                flash("Seleccione del padrón al trabajador titular del certificado.", "warning")
+                return redirect(url_for("ver_actividades"))
+            trabajador = cursor.execute(
+                "SELECT * FROM trabajadores WHERE id = ? AND activo = 1",
+                (int(trabajador_id),),
+            ).fetchone()
+            if not trabajador:
+                conn.close()
+                flash("Seleccione un trabajador activo válido del padrón.", "warning")
+                return redirect(url_for("ver_actividades"))
+            titular_trabajador_id = trabajador["id"]
+            datos_titular = {
+                "dni": trabajador["dni"],
+                "apellido_paterno": trabajador["apellido_paterno"],
+                "apellido_materno": trabajador["apellido_materno"],
+                "nombres": trabajador["nombres"],
+                "cargo": trabajador["cargo"] or "",
+                "oficina": "",
+                "correo": trabajador["correo_institucional"] or trabajador["correo_personal"] or "",
+            }
+        else:
+            try:
+                datos_titular = datos_titular_tercero(request.form)
+            except ValueError as error:
+                conn.close()
+                flash(str(error), "warning")
+                return redirect(url_for("ver_actividades"))
     estado_iniciado_el = time.time() if estado == "EN PROGRESO" else None
     cursor.execute("""
         INSERT INTO actividades_soporte (
             titulo, descripcion, categoria, area_solicitante, prioridad, estado,
-            fecha_programada, hora_inicio, hora_fin, whatsapp_telefono, usuario_id, estado_iniciado_el
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            fecha_programada, hora_inicio, hora_fin, whatsapp_telefono, usuario_id,
+            estado_iniciado_el, trabajador_solicitante_id, titular_tipo,
+            titular_trabajador_id, titular_dni, titular_apellido_paterno,
+            titular_apellido_materno, titular_nombres, titular_cargo,
+            titular_oficina, titular_correo
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (titulo, descripcion, categoria, area, prioridad, estado, fecha_prog, h_inicio, h_fin,
           whatsapp_telefono,
-          session.get("usuario_id"), estado_iniciado_el))
+          session.get("usuario_id"), estado_iniciado_el,
+          int(trabajador_solicitante_id) if trabajador_solicitante_id else None,
+          titular_tipo, titular_trabajador_id, datos_titular["dni"],
+          datos_titular["apellido_paterno"], datos_titular["apellido_materno"],
+          datos_titular["nombres"], datos_titular["cargo"], datos_titular["oficina"],
+          datos_titular["correo"]))
     actividad_id = cursor.lastrowid
     conn.commit()
     conn.close()
@@ -3518,6 +4625,25 @@ def editar_actividad():
     except ValueError as error:
         flash(str(error), "warning")
         return redirect(url_for("ver_actividades"))
+    if es_solicitud_certificado_digital(categoria) and estado == "COMPLETADA":
+        conn = get_db()
+        propietario_sql, propietario_params = filtro_propietario()
+        estado_actual = conn.execute(
+            f"""
+                SELECT actividades_soporte.estado,
+                       EXISTS(
+                           SELECT 1 FROM certificados_digitales
+                           WHERE certificados_digitales.actividad_id = actividades_soporte.id
+                       ) AS certificado_registrado
+                FROM actividades_soporte
+                WHERE actividades_soporte.id = ? AND {propietario_sql}
+            """,
+            (actividad_id, *propietario_params),
+        ).fetchone()
+        conn.close()
+        if estado_actual and estado_actual["estado"] != "COMPLETADA" and not estado_actual["certificado_registrado"]:
+            flash("Complete las solicitudes de token o certificado desde el flujo de cierre de la tarea.", "warning")
+            return redirect(url_for("ver_actividades"))
     try:
         fecha_prog = validar_fecha_formulario(
             request.form.get("fecha_programada") or date.today().isoformat(),
@@ -3576,6 +4702,23 @@ def cambiar_estado_actividad(actividad_id, nuevo_estado):
         conn = get_db()
         propietario_sql, propietario_params = filtro_propietario()
         cursor = conn.cursor()
+        if nuevo_estado == "COMPLETADA":
+            actividad = cursor.execute(f"""
+                SELECT actividades_soporte.categoria, actividades_soporte.titulo,
+                       actividades_soporte.descripcion,
+                       EXISTS(
+                           SELECT 1 FROM certificados_digitales
+                           WHERE certificados_digitales.actividad_id = actividades_soporte.id
+                       ) AS certificado_registrado
+                FROM actividades_soporte
+                WHERE id = ? AND {propietario_sql}
+            """, (actividad_id, *propietario_params)).fetchone()
+            if actividad and es_solicitud_certificado_digital(
+                actividad["categoria"]
+            ) and not actividad["certificado_registrado"]:
+                conn.close()
+                flash("Complete esta solicitud desde el botón COMPLETADA para registrar el certificado digital.", "warning")
+                return redirect(request.referrer or url_for("ver_actividades"))
         cursor.execute(f"""
             UPDATE actividades_soporte
             SET estado = ?,
@@ -3623,7 +4766,149 @@ def guardar_acciones_realizadas():
 
     conn = get_db()
     propietario_sql, propietario_params = filtro_propietario()
-    conn.cursor().execute(f"""
+    cursor = conn.cursor()
+    cursor.execute("BEGIN IMMEDIATE")
+    actividad = cursor.execute(f"""
+        SELECT * FROM actividades_soporte
+        WHERE id = ? AND {propietario_sql}
+    """, (actividad_id, *propietario_params)).fetchone()
+    if not actividad:
+        conn.rollback()
+        conn.close()
+        flash("No se encontró la tarea o no tienes permiso para modificarla.", "danger")
+        return redirect(url_for("ver_actividades"))
+
+    certificado_registrado = False
+    debe_registrar_certificado = request.form.get("registrar_certificado_digital") == "1"
+    if debe_registrar_certificado and es_solicitud_certificado_digital(
+        actividad["categoria"]
+    ):
+        certificado_existente = cursor.execute(
+            "SELECT id FROM certificados_digitales WHERE actividad_id = ?",
+            (actividad_id,),
+        ).fetchone()
+        if not certificado_existente:
+            titular_tipo = (
+                request.form.get("titular_tipo", "").strip().upper()
+                or actividad["titular_tipo"]
+                or ""
+            )
+            tipo_certificado = request.form.get("tipo_certificado", "").strip().upper()
+            numero_serie = request.form.get("numero_serie", "").strip()
+            nombre_host = request.form.get("nombre_host", "").strip()
+            titular_trabajador_id = None
+            try:
+                if titular_tipo not in {"PERSONAL", "TERCERO"}:
+                    raise ValueError("Indique si el titular del certificado es personal de planta o un tercero.")
+                if titular_tipo == "PERSONAL":
+                    trabajador_id = (
+                        request.form.get("titular_trabajador_id", "").strip()
+                        or str(actividad["titular_trabajador_id"] or "")
+                        or str(actividad["trabajador_solicitante_id"] or "")
+                    )
+                    if not re.fullmatch(r"[0-9]+", trabajador_id):
+                        raise ValueError("Seleccione al trabajador titular del certificado.")
+                    trabajador = cursor.execute(
+                        "SELECT * FROM trabajadores WHERE id = ? AND activo = 1",
+                        (int(trabajador_id),),
+                    ).fetchone()
+                    if not trabajador:
+                        raise ValueError("Seleccione un trabajador activo del padrón.")
+                    titular_trabajador_id = trabajador["id"]
+                    datos_titular = {
+                        "dni": trabajador["dni"],
+                        "apellido_paterno": trabajador["apellido_paterno"],
+                        "apellido_materno": trabajador["apellido_materno"],
+                        "nombres": trabajador["nombres"],
+                        "cargo": trabajador["cargo"] or "",
+                        "oficina": "",
+                        "correo": trabajador["correo_institucional"] or trabajador["correo_personal"] or "",
+                    }
+                else:
+                    datos_tercero = {
+                        "titular_dni": (
+                            request.form.get("titular_dni", "").strip()
+                            or actividad["titular_dni"] or ""
+                        ),
+                        "titular_apellido_paterno": (
+                            request.form.get("titular_apellido_paterno", "").strip()
+                            or actividad["titular_apellido_paterno"] or ""
+                        ),
+                        "titular_apellido_materno": (
+                            request.form.get("titular_apellido_materno", "").strip()
+                            or actividad["titular_apellido_materno"] or ""
+                        ),
+                        "titular_nombres": (
+                            request.form.get("titular_nombres", "").strip()
+                            or actividad["titular_nombres"] or ""
+                        ),
+                        "titular_cargo": (
+                            request.form.get("titular_cargo", "").strip()
+                            or actividad["titular_cargo"] or ""
+                        ),
+                        "titular_oficina": (
+                            request.form.get("titular_oficina", "").strip()
+                            or actividad["titular_oficina"] or ""
+                        ),
+                        "titular_correo": (
+                            request.form.get("titular_correo", "").strip()
+                            or actividad["titular_correo"] or ""
+                        ),
+                    }
+                    datos_titular = datos_titular_tercero(datos_tercero)
+                if tipo_certificado not in {"TOKEN", "PARA PC"}:
+                    raise ValueError("Seleccione si se trata de un token o de un certificado para PC.")
+                if tipo_certificado == "TOKEN" and not numero_serie:
+                    raise ValueError("Ingrese el número de serie del token.")
+                if tipo_certificado == "PARA PC" and not nombre_host:
+                    raise ValueError("Ingrese el nombre del host de la PC donde se instaló.")
+                if len(numero_serie) > 150 or len(nombre_host) > 255:
+                    raise ValueError("La serie o el nombre del host exceden la longitud permitida.")
+                fecha_inicio = validar_fecha_formulario(
+                    request.form.get("fecha_inicio"), "la fecha de inicio", obligatoria=True
+                )
+                fecha_caducidad = validar_fecha_formulario(
+                    request.form.get("fecha_caducidad"), "la fecha de caducidad", obligatoria=True
+                )
+                if fecha_caducidad < fecha_inicio:
+                    raise ValueError("La fecha de caducidad no puede ser anterior a la fecha de inicio.")
+            except ValueError as error:
+                conn.rollback()
+                conn.close()
+                flash(str(error), "warning")
+                return redirect(url_for("ver_actividades"))
+
+            datos_certificado = {
+                "dni": datos_titular["dni"],
+                "tipo_certificado": tipo_certificado,
+                "fecha_inicio": fecha_inicio,
+                "fecha_caducidad": fecha_caducidad,
+            }
+            if buscar_certificado_duplicado(cursor, datos_certificado):
+                conn.rollback()
+                conn.close()
+                flash("Ya existe un certificado de este tipo para el titular durante esas fechas.", "warning")
+                return redirect(url_for("ver_actividades"))
+
+            cursor.execute("""
+                INSERT INTO certificados_digitales (
+                    dni, apellido_paterno, apellido_materno, nombres, cargo, oficina,
+                    correo, tipo_certificado, trabajador_id, titular_tipo,
+                    fecha_inicio, fecha_caducidad, numero_serie, nombre_host, actividad_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                datos_titular["dni"], datos_titular["apellido_paterno"],
+                datos_titular["apellido_materno"], datos_titular["nombres"],
+                datos_titular["cargo"], datos_titular["oficina"],
+                datos_titular["correo"], tipo_certificado, titular_trabajador_id,
+                titular_tipo, fecha_inicio, fecha_caducidad,
+                numero_serie if tipo_certificado == "TOKEN" else "",
+                nombre_host if tipo_certificado == "PARA PC" else "",
+                actividad_id,
+            ))
+            certificado_registrado = True
+
+    cursor.execute(f"""
         UPDATE actividades_soporte
         SET estado = 'COMPLETADA', solucion_aplicada = ?, estado_iniciado_el = NULL
         WHERE id = ? AND {propietario_sql}
@@ -3631,7 +4916,10 @@ def guardar_acciones_realizadas():
     conn.commit()
     conn.close()
 
-    flash("Acciones realizadas guardadas correctamente.", "success")
+    if certificado_registrado:
+        flash("Acciones realizadas guardadas y certificado registrado en TOKENS DIGITALES.", "success")
+    else:
+        flash("Acciones realizadas guardadas correctamente.", "success")
     return redirect(url_for("ver_actividades"))
 
 @app.route("/actividades/eliminar/<int:actividad_id>", methods=["POST"])
@@ -4519,8 +5807,156 @@ def devolver_equipo():
     conn = get_db()
     cursor = conn.cursor()
 
-    prestamo = cursor.execute("SELECT equipo_id FROM prestamos WHERE id = ?", (prestamo_id,)).fetchone()
+    prestamo = cursor.execute("""
+        SELECT p.equipo_id, e.categoria, e.descripcion, e.tipo_equipo, e.marca,
+               e.modelo, e.serie_medidas, e.numero_serie, e.celular_institucional,
+               e.sede, t.dni, t.nombres, t.apellido_paterno, t.apellido_materno, t.cargo
+        FROM prestamos p
+        JOIN equipos e ON e.id = p.equipo_id
+        JOIN trabajadores t ON t.id = p.trabajador_id
+        WHERE p.id = ? AND p.estado = 'ACTIVO'
+    """, (prestamo_id,)).fetchone()
     if prestamo:
+        archivo_devolucion = None
+        ruta_salida = None
+        if prestamo["categoria"] == "MOVILES":
+            motivos = {
+                "contrato": "Término de Contrato",
+                "reasignacion": "Reasignación / Traslado",
+                "renovacion": "Renovación de Equipo",
+                "cese": "Cese / Renuncia",
+                "otro": "Otro",
+            }
+            motivo_seleccionado = request.form.get("motivo_devolucion", "").strip()
+            if motivo_seleccionado not in motivos:
+                conn.close()
+                flash("Seleccione el motivo de la devolución del celular.", "warning")
+                return redirect(request.referrer or url_for("prestamos_hub"))
+            motivo_otro = request.form.get("motivo_otro", "").strip()
+            if motivo_seleccionado == "otro" and not motivo_otro:
+                conn.close()
+                flash("Especifique el motivo de la devolución.", "warning")
+                return redirect(request.referrer or url_for("prestamos_hub"))
+
+            iccid = request.form.get("iccid", "").strip()
+            if iccid and not re.fullmatch(r"\d{1,30}", iccid):
+                conn.close()
+                flash("El ICCID debe contener solo números.", "warning")
+                return redirect(request.referrer or url_for("prestamos_hub"))
+
+            accesorios = []
+            for campo, etiqueta in (
+                ("cargador", "Cargador con cable USB"),
+                ("audifonos", "Audífonos / Handsfree"),
+                ("otros", "Funda / Protecciones / OTROS"),
+            ):
+                presencia = request.form.get(f"accesorio_{campo}", "").strip().upper()
+                estado = request.form.get(f"estado_{campo}", "").strip().upper()
+                if presencia not in ("SI", "NO"):
+                    conn.close()
+                    flash(f"Indique si se recibió el accesorio: {etiqueta}.", "warning")
+                    return redirect(request.referrer or url_for("prestamos_hub"))
+                if presencia == "SI" and estado not in ("BUENO", "REGULAR", "MALO"):
+                    conn.close()
+                    flash(f"Indique el estado del accesorio: {etiqueta}.", "warning")
+                    return redirect(request.referrer or url_for("prestamos_hub"))
+                if campo == "otros" and presencia == "SI" and not request.form.get("accesorio_otros_detalle", "").strip():
+                    conn.close()
+                    flash("Especifique los otros accesorios recibidos.", "warning")
+                    return redirect(request.referrer or url_for("prestamos_hub"))
+
+                opciones_estado = ("BUENO", "REGULAR", "MALO")
+                marcas_estado = " ".join(
+                    f"{nombre.title()} [ {'X' if presencia == 'SI' and estado == nombre else ' '} ]"
+                    for nombre in opciones_estado
+                )
+                marca_si = "X" if presencia == "SI" else " "
+                marca_no = "X" if presencia == "NO" else " "
+                detalle = request.form.get("accesorio_otros_detalle", "").strip() if campo == "otros" else ""
+                accesorios.append(
+                    f"{len(accesorios) + 1}) {etiqueta}:\n"
+                    f"SI ( {marca_si} )   NO ( {marca_no} )\n"
+                    f"Estado: {marcas_estado}"
+                    + (f"\nEspecificar: {detalle}" if campo == "otros" else "")
+                )
+
+            estado_equipo = request.form.get("estado_devolucion", "").strip().upper()
+            if estado_equipo not in ("OPERATIVO", "REGULAR", "INOPERATIVO"):
+                conn.close()
+                flash("Indique el estado del celular recibido.", "warning")
+                return redirect(request.referrer or url_for("prestamos_hub"))
+
+            recibe_nombre = request.form.get("recibe_nombre", "").strip()
+            recibe_dni = request.form.get("recibe_dni", "").strip()
+            coordinador_nombre = request.form.get("coordinador_nombre", "").strip()
+            coordinador_dni = request.form.get("coordinador_dni", "").strip()
+            if not recibe_nombre or not re.fullmatch(r"\d{8}", recibe_dni):
+                conn.close()
+                flash("Ingrese el nombre y DNI válido de quien recibe el equipo en UTI.", "warning")
+                return redirect(request.referrer or url_for("prestamos_hub"))
+            if not coordinador_nombre or not re.fullmatch(r"\d{8}", coordinador_dni):
+                conn.close()
+                flash("Ingrese el nombre y DNI válido de la jefatura o coordinación.", "warning")
+                return redirect(request.referrer or url_for("prestamos_hub"))
+
+            motivo_formateado = "   ".join(
+                f"[{'X' if clave == motivo_seleccionado else ' '}] {etiqueta}"
+                for clave, etiqueta in motivos.items()
+            )
+            if motivo_seleccionado == "otro":
+                motivo_formateado += f": {motivo_otro}"
+
+            nombre_completo = " ".join((
+                prestamo["nombres"],
+                prestamo["apellido_paterno"],
+                prestamo["apellido_materno"],
+            )).strip()
+            codigo_equipo = secure_filename(
+                f"Devolucion_{prestamo['equipo_id']}_{prestamo['dni']}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.docx"
+            )
+            ruta_salida = os.path.join(ACTAS_FOLDER, codigo_equipo)
+            datos_devolucion = {
+                "{{NOMBRES_COMPLETOS}}": nombre_completo,
+                "{{CARGO}}": prestamo["cargo"] or "",
+                "{{DNI}}": prestamo["dni"] or "",
+                "{{UNIDAD_AREA}}": request.form.get("unidad_area", "").strip() or prestamo["sede"] or "UT APURIMAC",
+                "{{FECHA}}": datetime.now().strftime("%d / %m / %Y"),
+                "{{MOTIVO}}": motivo_formateado,
+                "{{ITEM}}": "1",
+                "{{DESCRIPCION}}": prestamo["descripcion"] or prestamo["tipo_equipo"] or "EQUIPO MÓVIL",
+                "{{NUMERO_LINEA}}": prestamo["celular_institucional"] or "",
+                "{{ICCID}}": iccid,
+                "{{IMEI}}": prestamo["serie_medidas"] or prestamo["numero_serie"] or "",
+                "{{MARCA}}": prestamo["marca"] or "",
+                "{{MODELO}}": prestamo["modelo"] or "",
+                "{{ESTADO}}": estado_equipo,
+                "{{ACCESORIO_CARGADOR}}": accesorios[0],
+                "{{ACCESORIO_AUDIFONOS}}": accesorios[1],
+                "{{ACCESORIO_OTROS}}": accesorios[2],
+                "{{OBSERVACIONES_RECEPCION}}": obs_dev or "Sin observaciones.",
+                "{{FIRMA_DEVUELVE}}": (
+                    "ENTREGA / DEVUELVE CONFORME\n____________________________________\n"
+                    f"Apellidos y nombres: {nombre_completo}\nDNI N°: {prestamo['dni'] or ''}"
+                ),
+                "{{FIRMA_RECIBE}}": (
+                    "RECIBÍ CONFORME (UTI)\n____________________________________\n"
+                    f"Apellidos y nombres:\n{recibe_nombre}\nDNI N°: {recibe_dni}"
+                ),
+                "{{FIRMA_COORDINADOR}}": (
+                    "RECEPCIÓN JEFA/E O COORDINADOR/RA\n____________________________________\n"
+                    f"Apellidos y nombres:\n{coordinador_nombre}\nDNI N°: {coordinador_dni}"
+                ),
+            }
+            ruta_plantilla = os.path.join(PLANTILLAS_FOLDER, "formato_devolucion_movil.docx")
+            try:
+                rellenar_plantilla_docx(ruta_plantilla, datos_devolucion, ruta_salida)
+            except (OSError, ValueError, KeyError):
+                conn.close()
+                app.logger.exception("No se pudo generar el formato de devolución del equipo móvil.")
+                flash("No se generó el formato Word y no se registró la devolución. Revise la plantilla o inténtelo nuevamente.", "danger")
+                return redirect(request.referrer or url_for("prestamos_hub"))
+            archivo_devolucion = codigo_equipo
+
         cursor.execute("""
             UPDATE prestamos 
             SET fecha_devolucion = CURRENT_TIMESTAMP, estado = 'DEVUELTO', observaciones_devolucion = ?
@@ -4535,6 +5971,14 @@ def devolver_equipo():
         return redirect(request.referrer or url_for("prestamos_hub"))
 
     conn.close()
+    if prestamo["categoria"] == "MOVILES":
+        flash("Devolución registrada. Descargue el formato de recepción generado.", "success")
+        return redirect(url_for(
+            "ver_submodulo",
+            categoria="moviles",
+            acta_devolucion=archivo_devolucion,
+        ))
+
     flash("Equipo retornado exitosamente a EN ALMACÉN.", "success")
     return redirect(request.referrer or url_for("prestamos_hub"))
 
@@ -4623,6 +6067,8 @@ def registrar_trabajador():
     apellido_paterno = request.form["apellido_paterno"].strip()
     apellido_materno = request.form["apellido_materno"].strip()
     perfil_cargo_raw = request.form.get("perfil_cargo_id", "").strip()
+    perfil_cargo_id = None
+    perfil_cargo_aviso = None
     tipo_contrato = request.form.get("tipo_contrato", "").strip()
     if not all((nombres, apellido_paterno, apellido_materno)):
         flash("Nombres y ambos apellidos son obligatorios.", "warning")
@@ -4638,11 +6084,13 @@ def registrar_trabajador():
     if len(tipo_contrato) > 100:
         flash("El contrato o régimen laboral no puede superar los 100 caracteres.", "warning")
         return redirect(request.referrer or url_for("ver_trabajadores"))
-    try:
-        perfil_cargo_id = validar_id_formulario(perfil_cargo_raw, "perfil de cargo")
-    except ValueError:
-        flash("Seleccione un cargo con una matriz de accesos previamente validada.", "warning")
-        return redirect(request.referrer or url_for("ver_trabajadores"))
+    if perfil_cargo_raw:
+        try:
+            perfil_cargo_id = validar_id_formulario(perfil_cargo_raw, "perfil de cargo")
+        except ValueError:
+            perfil_cargo_aviso = (
+                "El perfil de accesos seleccionado no es válido; el trabajador se guardará sin aplicarlo."
+            )
 
     conn = get_db()
     ensure_access_matrix_schema(conn)
@@ -4650,32 +6098,32 @@ def registrar_trabajador():
     cursor = conn.cursor()
     cursor.execute("BEGIN IMMEDIATE")
     try:
-        perfil = cursor.execute("""
-            SELECT id, cargo, funciones, autorizador, reportes_requeridos, accion_acceso
-            FROM perfiles_cargo_ut
-            WHERE id = ? AND activo = 1 AND validado = 1
-              AND TRIM(funciones) != '' AND TRIM(autorizador) != ''
-        """, (perfil_cargo_id,)).fetchone()
-        if not perfil:
-            conn.rollback()
-            flash(
-                "El cargo ya no tiene una matriz activa y validada. "
-                "Revise los accesos por cargo antes de registrar al trabajador.",
-                "warning",
-            )
-            return redirect(request.referrer or url_for("ver_trabajadores"))
+        perfil = None
+        cargo = ""
+        if perfil_cargo_id is not None:
+            perfil = cursor.execute("""
+                SELECT id, cargo, funciones, autorizador, reportes_requeridos, accion_acceso
+                FROM perfiles_cargo_ut
+                WHERE id = ? AND activo = 1 AND validado = 1
+                  AND TRIM(funciones) != '' AND TRIM(autorizador) != ''
+            """, (perfil_cargo_id,)).fetchone()
+            if not perfil:
+                perfil_cargo_aviso = (
+                    "El perfil de accesos ya no está disponible; el trabajador se guardará sin aplicarlo."
+                )
+            elif not _obtener_niveles_perfil_cargo_ut(cursor, perfil["id"]):
+                perfil = None
+                perfil_cargo_aviso = (
+                    "El perfil no tiene sistemas asignados; el trabajador se guardará sin aplicarlo."
+                )
+            else:
+                cargo = perfil["cargo"]
 
-        cargo = perfil["cargo"]
-        if not _obtener_niveles_perfil_cargo_ut(cursor, perfil["id"]):
-            conn.rollback()
-            flash(
-                f"El perfil del cargo «{cargo}» no tiene sistemas asignados. "
-                "Configure al menos los accesos generales en la matriz.",
-                "warning",
-            )
-            return redirect(request.referrer or url_for("ver_trabajadores"))
-
-        existente = cursor.execute("SELECT id FROM trabajadores WHERE dni = ?", (dni,)).fetchone()
+        existente = cursor.execute(
+            "SELECT id, cargo FROM trabajadores WHERE dni = ?", (dni,)
+        ).fetchone()
+        if not perfil and existente:
+            cargo = existente["cargo"] or ""
         trabajador_con_celular = buscar_trabajador_con_celular(
             cursor,
             celular_institucional,
@@ -4718,15 +6166,19 @@ def registrar_trabajador():
             """, (dni,) + datos)
             trabajador_id = cursor.lastrowid
 
-        _registrar_snapshot_accesos_trabajador_ut(
-            cursor, trabajador_id, perfil, session.get("usuario_id")
-        )
+        if perfil:
+            _registrar_snapshot_accesos_trabajador_ut(
+                cursor, trabajador_id, perfil, session.get("usuario_id")
+            )
         conn.commit()
-        flash(
-            f"Trabajador {nombres} {apellido_paterno} registrado o reactivado. "
-            f"Se cargó la matriz del cargo «{cargo}» y quedó pendiente de validación.",
-            "success",
-        )
+        mensaje = f"Trabajador {nombres} {apellido_paterno} registrado o reactivado."
+        if perfil:
+            mensaje += (
+                f" Se cargó la matriz del cargo «{cargo}» y quedó pendiente de validación."
+            )
+        flash(mensaje, "success")
+        if perfil_cargo_aviso:
+            flash(perfil_cargo_aviso, "warning")
     except Exception:
         conn.rollback()
         app.logger.exception("No se pudo registrar al trabajador y guardar su solicitud de accesos.")
@@ -5005,19 +6457,10 @@ def editar_trabajador():
               AND TRIM(funciones) != '' AND TRIM(autorizador) != ''
             LIMIT 1
         """, (cargo,)).fetchone()
-        if not perfil_nuevo_cargo:
-            conn.rollback()
-            conn.close()
-            flash(
-                "Para cambiar el cargo, primero configure y valide su matriz de accesos.",
-                "warning",
-            )
-            return redirect(url_for("ver_trabajadores"))
-        if not _obtener_niveles_perfil_cargo_ut(cursor, perfil_nuevo_cargo["id"]):
-            conn.rollback()
-            conn.close()
-            flash("El nuevo cargo no tiene sistemas activos asignados en su matriz.", "warning")
-            return redirect(url_for("ver_trabajadores"))
+        if perfil_nuevo_cargo and not _obtener_niveles_perfil_cargo_ut(
+            cursor, perfil_nuevo_cargo["id"]
+        ):
+            perfil_nuevo_cargo = None
 
     trabajador_con_celular = buscar_trabajador_con_celular(
         cursor, celular_institucional, trabajador_id
@@ -5064,6 +6507,11 @@ def editar_trabajador():
             ),
             "success",
         )
+        if cargo.casefold() != cargo_actual.casefold() and not perfil_nuevo_cargo:
+            flash(
+                "El cargo se actualizó sin modificar los accesos del trabajador.",
+                "warning",
+            )
     except Exception:
         conn.rollback()
         app.logger.exception("No se pudieron guardar los datos o actualizar los accesos del trabajador.")
@@ -5440,6 +6888,7 @@ def ver_tokens():
         WHERE activo = 1
         ORDER BY apellido_paterno COLLATE NOCASE, apellido_materno COLLATE NOCASE, nombres COLLATE NOCASE
     """).fetchall()
+    gestoras_compras = obtener_gestoras_compras(cursor)
     conn.close()
 
     filas_certificados = []
@@ -5475,6 +6924,7 @@ def ver_tokens():
         total_alertas=len(filas_alerta),
         dias_alerta=DIAS_ALERTA_CERTIFICADO,
         trabajadores=trabajadores,
+        gestoras_compras=gestoras_compras,
     )
 
 
@@ -5498,20 +6948,31 @@ def nuevo_token():
         conn.close()
         flash("Ese certificado ya está registrado con las mismas fechas para esta persona.", "danger")
         return redirect(url_for("ver_tokens"))
+    if datos["numero_acta_entrega"] and buscar_numero_acta_duplicado(
+        cursor, datos["numero_acta_entrega"]
+    ):
+        conn.close()
+        flash("Ese número de acta ya está asignado a otro certificado.", "danger")
+        return redirect(url_for("ver_tokens"))
     cursor.execute("""
         INSERT INTO certificados_digitales (
             dni, apellido_paterno, apellido_materno, nombres, cargo, oficina,
-            correo, tipo_certificado, trabajador_id, numero_resolucion,
-            fecha_inicio, fecha_caducidad
+            correo, tipo_certificado, trabajador_id, titular_tipo, numero_resolucion,
+            fecha_inicio, fecha_caducidad, numero_serie, nombre_host,
+            numero_acta_entrega, gestora_compras_id
         ) VALUES (
             :dni, :apellido_paterno, :apellido_materno, :nombres, :cargo, :oficina,
-            :correo, :tipo_certificado, :trabajador_id, :numero_resolucion,
-            :fecha_inicio, :fecha_caducidad
+            :correo, :tipo_certificado, :trabajador_id, :titular_tipo, :numero_resolucion,
+            :fecha_inicio, :fecha_caducidad, :numero_serie, :nombre_host,
+            :numero_acta_entrega, :gestora_compras_id
         )
     """, datos)
     conn.commit()
     conn.close()
-    flash("Certificado digital registrado correctamente.", "success")
+    if datos["tipo_certificado"] == "TOKEN":
+        flash("Token registrado. Puede descargar su acta de entrega desde Acciones.", "success")
+    else:
+        flash("Certificado digital registrado correctamente.", "success")
     return redirect(url_for("ver_tokens"))
 
 
@@ -5541,14 +7002,24 @@ def editar_token(certificado_id):
         conn.close()
         flash("Ya existe otro registro para esa persona, tipo y periodo de certificado.", "danger")
         return redirect(url_for("ver_tokens"))
+    if datos["numero_acta_entrega"] and buscar_numero_acta_duplicado(
+        cursor, datos["numero_acta_entrega"], certificado_id
+    ):
+        conn.close()
+        flash("Ese número de acta ya está asignado a otro certificado.", "danger")
+        return redirect(url_for("ver_tokens"))
 
     cursor.execute("""
         UPDATE certificados_digitales
         SET dni = :dni, apellido_paterno = :apellido_paterno,
             apellido_materno = :apellido_materno, nombres = :nombres, cargo = :cargo,
             oficina = :oficina, correo = :correo, tipo_certificado = :tipo_certificado,
-            trabajador_id = :trabajador_id, numero_resolucion = :numero_resolucion,
+            trabajador_id = :trabajador_id, titular_tipo = :titular_tipo,
+            numero_resolucion = :numero_resolucion,
             fecha_inicio = :fecha_inicio, fecha_caducidad = :fecha_caducidad,
+            numero_serie = :numero_serie, nombre_host = :nombre_host,
+            numero_acta_entrega = :numero_acta_entrega,
+            gestora_compras_id = :gestora_compras_id,
             actualizado_el = CURRENT_TIMESTAMP
         WHERE id = :id
     """, dict(datos, id=certificado_id))
@@ -5556,6 +7027,89 @@ def editar_token(certificado_id):
     conn.close()
     flash("Certificado digital actualizado correctamente.", "success")
     return redirect(url_for("ver_tokens"))
+
+
+@app.route("/tokens/<int:certificado_id>/acta-entrega")
+@permiso_requerido("tokens", "ver")
+@login_required
+def descargar_acta_entrega_token(certificado_id):
+    conn = get_db()
+    certificado = conn.execute("""
+        SELECT c.*, g.nombres AS gestora_nombres,
+               g.apellido_paterno AS gestora_apellido_paterno,
+               g.apellido_materno AS gestora_apellido_materno,
+               g.cargo AS gestora_cargo
+        FROM certificados_digitales c
+        LEFT JOIN trabajadores g ON g.id = c.gestora_compras_id
+        WHERE c.id = ?
+    """, (certificado_id,)).fetchone()
+    conn.close()
+    if not certificado or certificado["tipo_certificado"] != "TOKEN":
+        flash("No se encontró un registro de token para generar el acta.", "warning")
+        return redirect(url_for("ver_tokens"))
+    if not certificado["numero_acta_entrega"]:
+        flash("Complete el número de acta para este token desde la opción Editar.", "warning")
+        return redirect(url_for("ver_tokens"))
+    if certificado["titular_tipo"] in {"TERCERO", "COMITE"} and not certificado["gestora_compras_id"]:
+        flash("Seleccione una gestora de compras para generar el acta de este titular.", "warning")
+        return redirect(url_for("ver_tokens"))
+    if not certificado["numero_serie"] or not certificado["cargo"]:
+        flash("Complete el cargo y la serie del token antes de generar el acta.", "warning")
+        return redirect(url_for("ver_tokens"))
+
+    ruta_plantilla = os.path.join(PLANTILLAS_FOLDER, "acta_entrega_token.xlsx")
+    if not os.path.isfile(ruta_plantilla):
+        app.logger.error("No se encontró la plantilla de acta de entrega: %s", ruta_plantilla)
+        flash("No se encontró la plantilla Excel del acta de entrega.", "danger")
+        return redirect(url_for("ver_tokens"))
+
+    libro = openpyxl.load_workbook(ruta_plantilla)
+    hoja = libro["ejemplo"] if "ejemplo" in libro.sheetnames else libro.active
+    nombre_completo = " ".join(" ".join((
+        certificado["nombres"],
+        certificado["apellido_paterno"],
+        certificado["apellido_materno"],
+    )).split())
+
+    for celda, valor in (
+        ("K8", certificado["numero_acta_entrega"]),
+        ("C12", nombre_completo),
+        ("C13", "UT APURIMAC"),
+        ("B14", "CARGO:"),
+        ("C14", certificado["cargo"]),
+        ("I17", certificado["numero_serie"]),
+        ("K17", "PLATEADO"),
+        ("A22", "OBSERVACIONES:"),
+    ):
+        hoja[celda] = str(valor or "")
+        hoja[celda].data_type = "s"
+
+    hoja["K10"] = date.fromisoformat(str(certificado["creado_el"])[:10])
+    if certificado["titular_tipo"] in {"TERCERO", "COMITE"} and certificado["gestora_compras_id"]:
+        nombre_gestora = " ".join((
+            certificado["gestora_nombres"] or "",
+            certificado["gestora_apellido_paterno"] or "",
+            certificado["gestora_apellido_materno"] or "",
+        )).strip()
+        for celda, valor in (
+            ("E28", nombre_gestora),
+            ("E29", certificado["gestora_cargo"] or "GESTORA DE COMPRAS"),
+        ):
+            hoja[celda] = str(valor)
+            hoja[celda].data_type = "s"
+
+    salida = BytesIO()
+    libro.save(salida)
+    salida.seek(0)
+    nombre_archivo = secure_filename(
+        f"Acta_Entrega_Token_{certificado['numero_acta_entrega']}_{certificado['dni']}.xlsx"
+    )
+    return send_file(
+        salida,
+        as_attachment=True,
+        download_name=nombre_archivo,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
 
 
 @app.route("/tokens/retirar/<int:certificado_id>", methods=["POST"])
@@ -5602,7 +7156,10 @@ def importar_tokens_excel():
         "cargo": {"cargo", "puesto"},
         "oficina": {"oficina", "area", "dependencia"},
         "correo": {"correo", "email", "correo_electronico"},
-        "tipo_certificado": {"tipo_certificado", "tipo_de_certificado", "certificado", "tipo"},
+        "tipo_certificado": {
+            "tipo_certificado", "tipo_de_certificado", "tipo_de_certificado_digital",
+            "certificado", "tipo", "software",
+        },
         "tipo_titular": {"tipo_titular", "tipo_de_titular", "titular", "origen"},
         "numero_resolucion": {
             "numero_resolucion", "numero_de_resolucion", "nro_resolucion",
@@ -5610,10 +7167,12 @@ def importar_tokens_excel():
         },
         "fecha_inicio": {"fecha_inicio", "inicio", "fecha_de_inicio", "fecha_emision"},
         "fecha_caducidad": {"fecha_caducidad", "fecha_expiracion", "fecha_de_expiracion", "caducidad", "vencimiento"},
+        "numero_serie": {"numero_serie", "numero_de_serie", "serie", "serie_del_token"},
+        "nombre_host": {"nombre_host", "host", "hostname", "nombre_de_host", "pc"},
     }
     requeridos = {
         "dni", "apellido_paterno", "apellido_materno", "nombres",
-        "tipo_certificado", "fecha_inicio", "fecha_caducidad",
+        "tipo_certificado", "fecha_caducidad",
     }
 
     conn = get_db()
@@ -5622,10 +7181,13 @@ def importar_tokens_excel():
     importados = 0
     duplicados = 0
     errores_filas = []
+    fecha_inicio_por_defecto = date.today().isoformat()
+    uso_fecha_inicio_por_defecto = False
 
     for hoja in libro.worksheets:
         encabezado_encontrado = None
         mapa_columnas = {}
+        primera_fila_datos = None
         for numero_fila, fila in enumerate(hoja.iter_rows(min_row=1, max_row=20, values_only=True), start=1):
             candidatos = {
                 campo: indice
@@ -5634,16 +7196,48 @@ def importar_tokens_excel():
                 if normalizar_encabezado_certificado(valor) in nombres
             }
             if requeridos <= candidatos.keys():
+                tipo_certificado_encabezado = next(
+                    (
+                        indice for indice, valor in enumerate(fila)
+                        if normalizar_encabezado_certificado(valor)
+                        == "tipo_de_certificado_digital"
+                    ),
+                    None,
+                )
+                indice_software = None
+                if tipo_certificado_encabezado is not None and numero_fila < hoja.max_row:
+                    fila_secundaria = next(
+                        hoja.iter_rows(
+                            min_row=numero_fila + 1,
+                            max_row=numero_fila + 1,
+                            values_only=True,
+                        ),
+                        (),
+                    )
+                    indice_software = next(
+                        (
+                            indice for indice, valor in enumerate(fila_secundaria)
+                            if normalizar_encabezado_certificado(valor) == "software"
+                        ),
+                        None,
+                    )
+                    if indice_software is not None:
+                        candidatos["tipo_certificado"] = indice_software
                 encabezado_encontrado = numero_fila
+                primera_fila_datos = numero_fila + 1
+                if tipo_certificado_encabezado is not None and indice_software is not None:
+                    primera_fila_datos += 1
                 mapa_columnas = candidatos
                 break
         if encabezado_encontrado is None:
             errores_filas.append(f"{hoja.title}: no se detectaron los encabezados requeridos")
             continue
+        if "fecha_inicio" not in mapa_columnas:
+            uso_fecha_inicio_por_defecto = True
 
         for numero_fila, fila in enumerate(
-            hoja.iter_rows(min_row=encabezado_encontrado + 1, values_only=True),
-            start=encabezado_encontrado + 1,
+            hoja.iter_rows(min_row=primera_fila_datos, values_only=True),
+            start=primera_fila_datos,
         ):
             if not any(valor is not None and str(valor).strip() for valor in fila):
                 continue
@@ -5656,11 +7250,27 @@ def importar_tokens_excel():
                     valor = int(valor)
                 datos_fila[campo] = str(valor).strip() if valor is not None else ""
             try:
-                for campo in ("fecha_inicio", "fecha_caducidad"):
-                    indice = mapa_columnas.get(campo)
-                    datos_fila[campo] = fecha_certificado_iso(
-                        fila[indice] if indice is not None and indice < len(fila) else None
+                indice_inicio = mapa_columnas.get("fecha_inicio")
+                if indice_inicio is None:
+                    datos_fila["fecha_inicio"] = fecha_inicio_por_defecto
+                else:
+                    datos_fila["fecha_inicio"] = fecha_certificado_iso(
+                        fila[indice_inicio] if indice_inicio < len(fila) else None
                     )
+                indice_caducidad = mapa_columnas.get("fecha_caducidad")
+                datos_fila["fecha_caducidad"] = fecha_certificado_iso(
+                    fila[indice_caducidad]
+                    if indice_caducidad is not None and indice_caducidad < len(fila)
+                    else None
+                )
+                dni_importado = validar_documento_numerico(datos_fila.get("dni"))
+                trabajador = cursor.execute(
+                    "SELECT id FROM trabajadores WHERE dni = ? AND activo = 1",
+                    (dni_importado,),
+                ).fetchone()
+                if trabajador and not datos_fila.get("tipo_titular"):
+                    datos_fila["tipo_titular"] = "PERSONAL"
+                    datos_fila["personal_id"] = str(trabajador["id"])
                 datos = datos_certificado_desde_formulario(datos_fila, cursor)
             except ValueError as error:
                 errores_filas.append(f"{hoja.title}, fila {numero_fila}: {error}")
@@ -5673,11 +7283,13 @@ def importar_tokens_excel():
                 INSERT INTO certificados_digitales (
                     dni, apellido_paterno, apellido_materno, nombres, cargo, oficina,
                         correo, tipo_certificado, trabajador_id, numero_resolucion,
-                        fecha_inicio, fecha_caducidad
+                            fecha_inicio, fecha_caducidad, numero_serie, nombre_host,
+                            titular_tipo
                     ) VALUES (
                         :dni, :apellido_paterno, :apellido_materno, :nombres, :cargo, :oficina,
-                        :correo, :tipo_certificado, :trabajador_id, :numero_resolucion,
-                        :fecha_inicio, :fecha_caducidad
+                            :correo, :tipo_certificado, :trabajador_id, :numero_resolucion,
+                            :fecha_inicio, :fecha_caducidad, :numero_serie, :nombre_host,
+                            :titular_tipo
                     )
             """, datos)
             importados += 1
@@ -5686,6 +7298,11 @@ def importar_tokens_excel():
     conn.commit()
     conn.close()
     flash(f"Importación terminada: {importados} certificados agregados, {duplicados} duplicados omitidos.", "success")
+    if uso_fecha_inicio_por_defecto:
+        flash(
+            "En las hojas sin columna de fecha de inicio se registró la fecha de importación como inicio.",
+            "info",
+        )
     if errores_filas:
         detalle = "; ".join(errores_filas[:4])
         if len(errores_filas) > 4:
@@ -5726,7 +7343,7 @@ def exportar_tokens_excel():
     encabezados = [
         "N°", "DNI", "APELL. PATERNO", "APELL. MATERNO", "NOMBRES", "CARGO",
         "OFICINA", "CORREO", "TITULAR", "N° DE RESOLUCIÓN", "TIPO DE CERTIFICADO", "FECHA DE INICIO",
-        "FECHA EXPIRACIÓN", "ESTADO",
+        "FECHA EXPIRACIÓN", "NÚMERO DE SERIE", "HOST DE PC", "ESTADO",
     ]
     hoja.append(encabezados)
     header_fill = PatternFill(start_color="1F4E79", end_color="1F4E79", fill_type="solid")
@@ -5757,12 +7374,15 @@ def exportar_tokens_excel():
             certificado["apellido_materno"], certificado["nombres"], certificado["cargo"],
             certificado["oficina"], certificado["correo"],
             (
-                "PERSONAL" if certificado["trabajador_id"]
-                else "MIEMBRO DEL COMITÉ" if certificado["numero_resolucion"]
-                else "REGISTRO PREVIO"
+                certificado["titular_tipo"] or (
+                    "PERSONAL" if certificado["trabajador_id"]
+                    else "COMITE" if certificado["numero_resolucion"]
+                    else "REGISTRO_PREVIO"
+                )
             ),
             certificado["numero_resolucion"], certificado["tipo_certificado"],
-            certificado["fecha_inicio"], certificado["fecha_caducidad"], alerta,
+            certificado["fecha_inicio"], certificado["fecha_caducidad"],
+            certificado["numero_serie"], certificado["nombre_host"], alerta,
         ])
         for celda in hoja[hoja.max_row]:
             celda.border = border

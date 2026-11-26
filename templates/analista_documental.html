@@ -1,0 +1,666 @@
+{% extends "base.html" %}
+
+{% block title %}Analista de Conexiones Documentales - SISGEMOSI{% endblock %}
+
+{% block content %}
+<div class="container-fluid py-3">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
+        <div>
+            <h1 class="h3 mb-1"><i class="bi bi-diagram-3-fill text-success me-2"></i>Analista de Conexiones Documentales</h1>
+            <p class="text-muted mb-0">Mapa local de memorandos, informes, resoluciones, proveídos y otros documentos.</p>
+        </div>
+        <span class="badge text-bg-light border">Sin conexión directa al SGD</span>
+    </div>
+
+    {% if page_error %}
+    <div class="alert alert-danger" role="alert">{{ page_error }}</div>
+    {% endif %}
+
+    <div class="row g-3 mb-4">
+        <div class="col-lg-8">
+            <div class="card shadow-sm h-100">
+                <div class="card-header fw-bold">Servicios del análisis documental</div>
+                <div class="card-body">
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <div class="border rounded p-3 h-100">
+                                <div class="fw-semibold">Modelo de análisis: {{ servicios.chat_provider|upper }}</div>
+                                <div class="{{ 'text-success' if servicios.chat_ready else 'text-danger' }}">
+                                    {{ 'Listo' if servicios.chat_ready else 'No disponible' }}
+                                </div>
+                                <small class="text-muted">
+                                    Modelo: {{ servicios.chat_model }} ·
+                                    Embeddings Ollama local: {{ servicios.embed_model }} ({{ 'disponible' if servicios.embed_ready else 'no disponible' }})
+                                </small>
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <div class="border rounded p-3 h-100">
+                                <div class="fw-semibold">Neo4j</div>
+                                <div class="{{ 'text-success' if servicios.neo4j else 'text-danger' }}">
+                                    {{ 'Conectado en este equipo' if servicios.neo4j else 'No disponible' }}
+                                </div>
+                                <small class="text-muted">Almacena documentos y conexiones encontrados.</small>
+                            </div>
+                        </div>
+                    </div>
+                    {% if servicios.messages %}
+                    <div class="alert alert-warning mt-3 mb-0">
+                        {% for message in servicios.messages %}<div>{{ message }}</div>{% endfor %}
+                    </div>
+                    {% endif %}
+                    <div class="small text-muted mt-3">
+                        Origen: <code class="text-break">{{ source_dir }}</code>.
+                        {% if servicios.chat_provider == 'gemini' %}
+                        <div class="alert alert-warning mt-2 mb-0">
+                            Gemini enviará a Google el texto y los PDF analizados (hasta 20 MB) para procesarlos.
+                            Habilítelo solo si cuenta con autorización institucional. Configure
+                            <code>GRAPHRAG_CHAT_PROVIDER=gemini</code> y <code>GEMINI_API_KEY</code> en el servidor;
+                            modelo predeterminado: <code>gemini-4-carbon</code>.
+                        </div>
+                        {% else %}
+                        El texto se envía únicamente al modelo local Ollama en este equipo.
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-4">
+            <div class="card shadow-sm h-100">
+                <div class="card-header fw-bold">Analizar documentos</div>
+                <div class="card-body">
+                    <p class="small">Cada ejecución analiza hasta cinco archivos nuevos o actualizados. Los documentos antiguos se reanalizarán con el nuevo mapa. Si el modelo de texto no está disponible, usará los encabezados detectados como perfil básico. <strong>Este módulo ya no crea ni modifica tareas de Actividades TI.</strong></p>
+                    <form method="post" action="{{ url_for('procesar_documentos_graph_rag') }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button class="btn btn-success" type="submit"
+                            {% if not servicios.ollama or not servicios.neo4j or not servicios.embed_ready or (servicios.chat_provider == 'gemini' and not servicios.chat_ready) %}disabled{% endif %}>
+                            <i class="bi bi-arrow-repeat me-1"></i> Analizar carpeta de documentos
+                        </button>
+                    </form>
+                    <div class="small text-muted mt-3">
+                        Formatos: PDF, DOCX, ODT, RTF, XLSX, TXT y MD. Con Gemini, los PDF escaneados de hasta 20 MB se analizan visualmente; con Ollama, los que no tengan texto extraíble requieren OCR. Los formatos antiguos DOC/XLS requieren conversión.
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card shadow-sm mb-4">
+        <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <strong>Mapa de documentos y conexiones</strong>
+            <span class="small text-muted">{{ graph_stats.documents }} documentos · {{ graph_stats.connections }} conexiones · {{ graph_stats.isolated }} sin conexión</span>
+        </div>
+        <div class="card-body">
+            <div class="d-flex flex-wrap gap-3 small mb-3">
+                <span><span class="badge rounded-pill text-bg-success">&nbsp;</span> Con conexiones</span>
+                <span><span class="badge rounded-pill text-bg-secondary">&nbsp;</span> Sin conexión</span>
+                <span><span class="badge rounded-pill text-bg-warning">&nbsp;</span> Requiere OCR</span>
+            </div>
+            {% if documentos %}
+            <div class="row g-3">
+                <div class="col-xl-9">
+                    <div class="border rounded bg-light p-2">
+                        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                            <span class="small text-muted">Arrastra los nodos para reordenar. Arrastra el fondo para mover el mapa; usa la rueda o estos controles para acercar y alejar.</span>
+                            <div class="btn-group btn-group-sm" role="group" aria-label="Controles de zoom del mapa">
+                                <button class="btn btn-outline-secondary" type="button" id="graph-zoom-out" aria-label="Alejar">−</button>
+                                <button class="btn btn-outline-secondary" type="button" id="graph-zoom-reset" aria-label="Restablecer vista">Restablecer</button>
+                                <button class="btn btn-outline-secondary" type="button" id="graph-zoom-in" aria-label="Acercar">+</button>
+                            </div>
+                        </div>
+                        <div id="document-graph-scroll" style="overflow:auto; max-height:70vh">
+                            <svg id="document-graph" role="img" aria-label="Mapa interactivo de conexiones entre documentos"
+                                style="touch-action:none; user-select:none"></svg>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-xl-3">
+                    <section class="border rounded p-3 h-100" id="document-detail" aria-live="polite">
+                        <h2 class="h6">Contenido y análisis local</h2>
+                        <p class="text-muted small">Selecciona un documento para ver el texto extraído y pedir un análisis preliminar al agente local.</p>
+                    </section>
+                </div>
+            </div>
+            <div class="table-responsive mt-4">
+                <table class="table table-sm table-striped align-middle">
+                    <thead>
+                        <tr><th>Documento</th><th>Tipo</th><th>Para</th><th>Asunto</th><th>Fecha elaboración</th><th>Tema central</th><th>Estado del mapa</th></tr>
+                    </thead>
+                    <tbody>
+                        {% for documento in documentos %}
+                        <tr>
+                            <td><strong>{{ documento.document_number or documento.name }}</strong><br><small class="text-muted">{{ documento.name }}</small></td>
+                            <td>{{ documento.document_type or 'Sin clasificar' }}</td>
+                            <td>{{ documento.recipient or 'No identificado' }}</td>
+                            <td>{{ documento.subject or 'No identificado' }}</td>
+                            <td>{{ documento.document_date or 'No identificada' }}</td>
+                            <td>{{ documento.central_topic or 'Pendiente de reanálisis' }}</td>
+                            <td>
+                                {% if documento.extraction_status == 'ocr_required' %}
+                                <span class="badge text-bg-warning">Requiere OCR</span>
+                                {% elif documento.isolated %}
+                                <span class="badge text-bg-secondary">Sin conexión</span>
+                                {% else %}
+                                <span class="badge text-bg-success">Conectado</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <div class="text-center text-muted py-5">
+                <i class="bi bi-diagram-3 display-5"></i>
+                <p class="mt-3 mb-1">Todavía no hay documentos en el mapa.</p>
+                <p class="small mb-0">Pulsa “Analizar carpeta de documentos” para comenzar.</p>
+            </div>
+            {% endif %}
+            {% if relaciones %}
+            <details class="mt-3">
+                <summary class="fw-semibold">¿Por qué están conectados?</summary>
+                <div class="table-responsive mt-2">
+                    <table class="table table-sm align-middle">
+                        <thead><tr><th>Documento</th><th>Conectado con</th><th>Coincidencia detectada</th><th>Similitud</th></tr></thead>
+                        <tbody>
+                            {% for relacion in relaciones %}
+                            <tr>
+                                <td>{{ relacion.source_name }}</td>
+                                <td>{{ relacion.target_name }}</td>
+                                <td>{{ relacion.reason }}</td>
+                                <td>{{ '%.0f'|format(relacion.score * 100) }}%</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </details>
+            {% endif %}
+        </div>
+    </div>
+
+    <details class="card shadow-sm mb-4">
+        <summary class="card-header fw-bold">Consulta de documentos</summary>
+        <div class="card-body">
+            <form method="post" action="{{ url_for('consultar_graph_rag') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <label class="form-label" for="pregunta">Pregunta</label>
+                <textarea class="form-control mb-3" id="pregunta" name="pregunta" rows="3" maxlength="2000"
+                    placeholder="Ej.: ¿Qué documentos tratan la renovación de equipos?" required>{{ question }}</textarea>
+                <button class="btn btn-primary" type="submit"
+                    {% if not servicios.ollama or not servicios.neo4j or not servicios.chat_ready or not servicios.embed_ready %}disabled{% endif %}>
+                    <i class="bi bi-search me-1"></i> Consultar con fuentes
+                </button>
+            </form>
+            {% if answer %}
+            <hr>
+            <h2 class="h6">Respuesta</h2>
+            <p class="text-break">{{ answer.answer }}</p>
+            {% if answer.citations %}
+            <h3 class="h6 mt-3">Citas verificadas</h3>
+            <ul class="mb-0">
+                {% for citation in answer.citations %}
+                <li><strong>{{ citation.document }} · página {{ citation.page }}:</strong> “{{ citation.quote }}”</li>
+                {% endfor %}
+            </ul>
+            {% else %}
+            <div class="alert alert-warning mb-0">No se encontraron citas textuales verificables para esta respuesta.</div>
+            {% endif %}
+            {% endif %}
+        </div>
+    </details>
+</div>
+
+<script type="application/json" id="document-graph-data">{{ {"documents": documentos, "relations": relaciones, "chat_ready": servicios.chat_ready}|tojson }}</script>
+<script>
+(() => {
+    const dataElement = document.getElementById("document-graph-data");
+    const svg = document.getElementById("document-graph");
+    if (!dataElement || !svg) return;
+
+    const data = JSON.parse(dataElement.textContent);
+    const docs = data.documents || [];
+    const edges = data.relations || [];
+    const ns = "http://www.w3.org/2000/svg";
+    const connectedIds = new Set();
+    edges.forEach((edge) => {
+        connectedIds.add(edge.source_id);
+        connectedIds.add(edge.target_id);
+    });
+    const connectedDocs = docs.filter((doc) => connectedIds.has(doc.id));
+    const isolatedDocs = docs.filter((doc) => !connectedIds.has(doc.id));
+    const columns = Math.min(4, Math.max(1, connectedDocs.length));
+    const cellWidth = 220;
+    const cellHeight = 130;
+    const connectedWidth = connectedDocs.length ? columns * cellWidth : 0;
+    const isolatedX = connectedDocs.length ? connectedWidth + 180 : 190;
+    const width = Math.max(380, isolatedDocs.length ? isolatedX + 190 : connectedWidth);
+    const connectedRows = Math.ceil(connectedDocs.length / columns);
+    const height = Math.max(
+        360,
+        connectedRows ? connectedRows * cellHeight + 80 : 0,
+        isolatedDocs.length ? isolatedDocs.length * 90 + 100 : 0
+    );
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    svg.setAttribute("width", width);
+    svg.setAttribute("height", height);
+
+    const createSvg = (tag, attributes = {}) => {
+        const element = document.createElementNS(ns, tag);
+        Object.entries(attributes).forEach(([name, value]) => element.setAttribute(name, value));
+        return element;
+    };
+    const positions = new Map();
+    connectedDocs.forEach((doc, index) => {
+        positions.set(doc.id, {
+            x: (index % columns) * cellWidth + cellWidth / 2,
+            y: Math.floor(index / columns) * cellHeight + 90
+        });
+    });
+    isolatedDocs.forEach((doc, index) => {
+        positions.set(doc.id, { x: isolatedX, y: index * 90 + 90 });
+    });
+
+    const viewport = createSvg("g", { id: "document-graph-viewport" });
+    const background = createSvg("rect", {
+        x: 0, y: 0, width, height, fill: "#f8f9fa",
+        "data-graph-background": "true"
+    });
+    viewport.appendChild(background);
+    const edgesLayer = createSvg("g", { "aria-hidden": "true" });
+    const nodesLayer = createSvg("g");
+    viewport.append(edgesLayer, nodesLayer);
+    svg.appendChild(viewport);
+
+    const detail = document.getElementById("document-detail");
+    const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || "";
+    let detailRequest = 0;
+    const requestJson = async (url, options = {}) => {
+        const response = await fetch(url, options);
+        let result;
+        try {
+            result = await response.json();
+        } catch {
+            throw new Error("El servidor no devolvió una respuesta JSON válida.");
+        }
+        if (!response.ok) {
+            throw new Error(result.error || `Error del servidor (${response.status}).`);
+        }
+        return result;
+    };
+    const showDetail = (doc) => {
+        const requestId = ++detailRequest;
+        const title = document.createElement("h2");
+        title.className = "h6";
+        title.textContent = doc.document_number || doc.name || "Documento";
+        const fields = [
+            ["Archivo", doc.name],
+            ["Tipo", doc.document_type || "Sin clasificar"],
+            ["Para", doc.recipient || "No identificado"],
+            ["Asunto", doc.subject || "No identificado"],
+            ["Fecha elaboración", doc.document_date || "No identificada"],
+            ["Referencia", doc.reference_text || "No identificada"],
+            ["Tema central", doc.central_topic || "Pendiente de reanálisis"],
+            ["Estructura", (doc.sections || []).join(", ") || "No identificada"],
+            ["Estado", doc.extraction_status === "ocr_required" ? "Requiere OCR" : (doc.isolated ? "Sin conexiones" : "Con conexiones")]
+        ];
+        detail.replaceChildren(title);
+        fields.forEach(([label, value]) => {
+            const paragraph = document.createElement("p");
+            paragraph.className = "small mb-2";
+            const strong = document.createElement("strong");
+            strong.textContent = `${label}: `;
+            paragraph.append(strong, document.createTextNode(value));
+            detail.appendChild(paragraph);
+        });
+        const related = edges.filter((edge) => edge.source_id === doc.id || edge.target_id === doc.id);
+        if (related.length) {
+            const heading = document.createElement("h3");
+            heading.className = "h6 mt-3";
+            heading.textContent = "Conexiones";
+            detail.appendChild(heading);
+            related.forEach((edge) => {
+                const otherId = edge.source_id === doc.id ? edge.target_id : edge.source_id;
+                const other = docs.find((item) => item.id === otherId);
+                const paragraph = document.createElement("p");
+                paragraph.className = "small mb-2";
+                paragraph.textContent = `${other ? (other.document_number || other.name) : "Documento"}: ${edge.reason}`;
+                detail.appendChild(paragraph);
+            });
+        }
+
+        const contentHeading = document.createElement("h3");
+        contentHeading.className = "h6 mt-3";
+        contentHeading.textContent = "Contenido extraído";
+        const contentStatus = document.createElement("p");
+        contentStatus.className = "small text-muted";
+        contentStatus.textContent = "Cargando texto del documento...";
+        detail.append(contentHeading, contentStatus);
+
+        const loadDocumentContent = async () => {
+            try {
+                const content = await requestJson(
+                    `/analista-documental/documento/${encodeURIComponent(doc.id)}/contenido`,
+                    { headers: { "X-Requested-With": "XMLHttpRequest" } }
+                );
+                if (requestId !== detailRequest) return;
+                contentStatus.remove();
+                if (content.content) {
+                    const preview = document.createElement("pre");
+                    preview.className = "small bg-light border rounded p-2";
+                    preview.style.maxHeight = "32vh";
+                    preview.style.overflow = "auto";
+                    preview.style.whiteSpace = "pre-wrap";
+                    preview.textContent = content.content;
+                    detail.appendChild(preview);
+                    if (content.content_truncated) {
+                        const truncated = document.createElement("p");
+                        truncated.className = "small text-muted";
+                        truncated.textContent = "Vista previa limitada; el análisis local también usa un fragmento acotado del texto.";
+                        detail.appendChild(truncated);
+                    }
+                } else {
+                    contentStatus.textContent = content.extraction_status === "ocr_required"
+                        ? "No se pudo extraer texto. Este documento requiere OCR."
+                        : "No hay texto extraído disponible para este documento.";
+                    contentStatus.className = "alert alert-warning small";
+                    detail.appendChild(contentStatus);
+                }
+
+                const analysisHeading = document.createElement("h3");
+                analysisHeading.className = "h6 mt-3";
+                analysisHeading.textContent = "Análisis del agente local";
+                const analysisOutput = document.createElement("div");
+                analysisOutput.className = "small";
+                const analyzeButton = document.createElement("button");
+                analyzeButton.type = "button";
+                analyzeButton.className = "btn btn-sm btn-primary mt-2";
+                analyzeButton.textContent = data.chat_ready
+                    ? "Analizar con agente local"
+                    : "Agente local no disponible";
+                analyzeButton.disabled = !data.chat_ready || !content.content;
+                detail.append(analysisHeading, analysisOutput, analyzeButton);
+
+                analyzeButton.addEventListener("click", async () => {
+                    analyzeButton.disabled = true;
+                    analyzeButton.textContent = "Analizando en este equipo...";
+                    analysisOutput.className = "alert alert-info small";
+                    analysisOutput.textContent = "El modelo local está revisando el texto extraído.";
+                    try {
+                        const analysis = await requestJson(
+                            `/analista-documental/documento/${encodeURIComponent(doc.id)}/analizar`,
+                            {
+                                method: "POST",
+                                headers: {
+                                    "X-Requested-With": "XMLHttpRequest",
+                                    "X-CSRFToken": csrfToken
+                                }
+                            }
+                        );
+                        if (requestId !== detailRequest) return;
+                        analysisOutput.className = "small";
+                        analysisOutput.replaceChildren();
+                        const fields = [
+                            ["Tema central", analysis.central_topic],
+                            ["Resumen", analysis.summary],
+                            ["Tratamiento sugerido", `${analysis.suggested_handling}: ${analysis.reason}`]
+                        ];
+                        fields.forEach(([label, value]) => {
+                            const paragraph = document.createElement("p");
+                            paragraph.className = "mb-2";
+                            const strong = document.createElement("strong");
+                            strong.textContent = `${label}: `;
+                            paragraph.append(strong, document.createTextNode(value));
+                            analysisOutput.appendChild(paragraph);
+                        });
+                        if (analysis.key_points.length) {
+                            const list = document.createElement("ul");
+                            analysis.key_points.forEach((point) => {
+                                const item = document.createElement("li");
+                                item.textContent = point;
+                                list.appendChild(item);
+                            });
+                            analysisOutput.appendChild(list);
+                        }
+                        if (Array.isArray(analysis.warnings) && analysis.warnings.length) {
+                            const warning = document.createElement("div");
+                            warning.className = "alert alert-warning small";
+                            analysis.warnings.forEach((message) => {
+                                const paragraph = document.createElement("p");
+                                paragraph.className = "mb-1";
+                                paragraph.textContent = message;
+                                warning.appendChild(paragraph);
+                            });
+                            analysisOutput.appendChild(warning);
+                        }
+                        const notice = document.createElement("p");
+                        notice.className = "text-muted mb-0";
+                        notice.textContent = analysis.analysis_truncated
+                            ? `Análisis preliminar de ${analysis.analyzed_characters.toLocaleString()} caracteres. La revisión humana sigue siendo necesaria.`
+                            : "Análisis preliminar para revisión humana; no ejecuta acciones.";
+                        analysisOutput.appendChild(notice);
+                    } catch (error) {
+                        if (requestId !== detailRequest) return;
+                        analysisOutput.className = "alert alert-danger small";
+                        analysisOutput.textContent = `No se pudo completar el análisis: ${error.message}`;
+                    } finally {
+                        if (requestId === detailRequest) {
+                            analyzeButton.disabled = !data.chat_ready || !content.content;
+                            analyzeButton.textContent = "Analizar con agente local";
+                        }
+                    }
+                });
+            } catch (error) {
+                if (requestId !== detailRequest) return;
+                contentStatus.className = "alert alert-danger small";
+                contentStatus.textContent = `No se pudo cargar el texto: ${error.message}`;
+            }
+        };
+        loadDocumentContent();
+    };
+
+    if (connectedDocs.length) {
+        const heading = createSvg("text", {
+            x: 12, y: 26, fill: "#495057", "font-size": 14, "font-weight": "bold"
+        });
+        heading.textContent = "DOCUMENTOS CON CONEXIONES";
+        nodesLayer.appendChild(heading);
+    }
+    if (isolatedDocs.length) {
+        const heading = createSvg("text", {
+            x: isolatedX, y: 26, fill: "#495057", "font-size": 14,
+            "font-weight": "bold", "text-anchor": "middle"
+        });
+        heading.textContent = "SIN CONEXIÓN";
+        nodesLayer.appendChild(heading);
+    }
+
+    const nodeElements = new Map();
+    docs.forEach((doc, index) => {
+        const point = positions.get(doc.id);
+        const connected = connectedIds.has(doc.id);
+        const group = createSvg("g", {
+            tabindex: 0,
+            role: "button",
+            "data-document-id": doc.id,
+            "aria-label": `${doc.document_number || doc.name}: ${connected ? "con conexiones" : "sin conexión"}`
+        });
+        group.setAttribute("tabindex", "0");
+        group.setAttribute("role", "button");
+        group.style.cursor = "grab";
+        group.setAttribute("transform", `translate(${point.x} ${point.y})`);
+        const circle = createSvg("circle", {
+            cx: 0, cy: 0, r: 27,
+            fill: doc.extraction_status === "ocr_required" ? "#ffc107" : (connected ? "#198754" : "#6c757d"),
+            stroke: "#fff", "stroke-width": 3
+        });
+        group.appendChild(circle);
+        const indexLabel = createSvg("text", {
+            x: 0, y: 5, "text-anchor": "middle", fill: "#fff",
+            "font-size": 13, "font-weight": "bold"
+        });
+        indexLabel.textContent = String(index + 1);
+        group.appendChild(indexLabel);
+        const label = createSvg("text", {
+            x: 0, y: 48, "text-anchor": "middle", "font-size": 12
+        });
+        label.textContent = (doc.document_number || doc.name || "Documento").slice(0, 24);
+        group.appendChild(label);
+        const title = createSvg("title");
+        title.textContent = `${doc.document_number || doc.name} — ${doc.subject || doc.central_topic || "Sin asunto identificado"}`;
+        group.appendChild(title);
+        group.addEventListener("click", () => showDetail(doc));
+        group.addEventListener("keydown", (event) => {
+            if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                showDetail(doc);
+            }
+        });
+        nodesLayer.appendChild(group);
+        nodeElements.set(doc.id, group);
+    });
+
+    const edgeElements = [];
+    edges.forEach((edge) => {
+        const from = positions.get(edge.source_id);
+        const to = positions.get(edge.target_id);
+        if (!from || !to) return;
+        const line = createSvg("line", {
+            x1: from.x, y1: from.y, x2: to.x, y2: to.y,
+            stroke: "#198754",
+            "stroke-width": 1.5 + Math.min(edge.score || 0, 1) * 3,
+            "stroke-opacity": 0.55
+        });
+        const title = createSvg("title");
+        title.textContent = `${edge.reason || "Documento relacionado"} (${Math.round((edge.score || 0) * 100)}%)`;
+        line.appendChild(title);
+        edgesLayer.appendChild(line);
+        edgeElements.push({ element: line, sourceId: edge.source_id, targetId: edge.target_id });
+    });
+
+    let zoom = 1;
+    let pan = { x: 0, y: 0 };
+    let activePointer = null;
+    let draggedNodeId = null;
+    let pointerStart = null;
+    let startPosition = null;
+    let dragOffset = null;
+    let initialPositions = new Map(
+        [...positions].map(([id, point]) => [id, { x: point.x, y: point.y }])
+    );
+    const updateViewport = () => {
+        viewport.setAttribute("transform", `translate(${pan.x} ${pan.y}) scale(${zoom})`);
+    };
+    const toSvgPoint = (event) => {
+        const point = svg.createSVGPoint();
+        point.x = event.clientX;
+        point.y = event.clientY;
+        return point.matrixTransform(svg.getScreenCTM().inverse());
+    };
+    const toWorldPoint = (event) => {
+        const point = toSvgPoint(event);
+        return { x: (point.x - pan.x) / zoom, y: (point.y - pan.y) / zoom };
+    };
+    const updateNode = (id, point) => {
+        positions.set(id, point);
+        const node = nodeElements.get(id);
+        if (node) node.setAttribute("transform", `translate(${point.x} ${point.y})`);
+        edgeElements.forEach((edge) => {
+            const from = positions.get(edge.sourceId);
+            const to = positions.get(edge.targetId);
+            edge.element.setAttribute("x1", from.x);
+            edge.element.setAttribute("y1", from.y);
+            edge.element.setAttribute("x2", to.x);
+            edge.element.setAttribute("y2", to.y);
+        });
+    };
+    const zoomAt = (factor, center) => {
+        const nextZoom = Math.min(3, Math.max(0.45, zoom * factor));
+        const worldX = (center.x - pan.x) / zoom;
+        const worldY = (center.y - pan.y) / zoom;
+        pan = {
+            x: center.x - worldX * nextZoom,
+            y: center.y - worldY * nextZoom
+        };
+        zoom = nextZoom;
+        updateViewport();
+    };
+    svg.addEventListener("pointerdown", (event) => {
+        const node = event.target.closest("[data-document-id]");
+        if (!node && event.target !== background) return;
+        activePointer = event.pointerId;
+        (node || svg).setPointerCapture(event.pointerId);
+        pointerStart = toSvgPoint(event);
+        if (node) {
+            draggedNodeId = node.getAttribute("data-document-id");
+            startPosition = { ...positions.get(draggedNodeId) };
+            const pointerWorld = {
+                x: (pointerStart.x - pan.x) / zoom,
+                y: (pointerStart.y - pan.y) / zoom
+            };
+            dragOffset = {
+                x: startPosition.x - pointerWorld.x,
+                y: startPosition.y - pointerWorld.y
+            };
+            node.style.cursor = "grabbing";
+        } else {
+            draggedNodeId = null;
+            dragOffset = null;
+            startPosition = { ...pan };
+            svg.style.cursor = "grabbing";
+        }
+        event.preventDefault();
+    });
+    svg.addEventListener("pointermove", (event) => {
+        if (activePointer !== event.pointerId || !pointerStart || !startPosition) return;
+        const point = toSvgPoint(event);
+        const delta = { x: point.x - pointerStart.x, y: point.y - pointerStart.y };
+        if (draggedNodeId) {
+            const pointWorld = {
+                x: (point.x - pan.x) / zoom,
+                y: (point.y - pan.y) / zoom
+            };
+            updateNode(draggedNodeId, {
+                x: pointWorld.x + dragOffset.x,
+                y: pointWorld.y + dragOffset.y
+            });
+        } else {
+            pan = { x: startPosition.x + delta.x, y: startPosition.y + delta.y };
+            updateViewport();
+        }
+    });
+    const endPointer = (event) => {
+        if (activePointer !== event.pointerId) return;
+        const node = draggedNodeId && nodeElements.get(draggedNodeId);
+        if (node) node.style.cursor = "grab";
+        activePointer = null;
+        draggedNodeId = null;
+        pointerStart = null;
+        startPosition = null;
+        dragOffset = null;
+        svg.style.cursor = "grab";
+    };
+    svg.addEventListener("pointerup", endPointer);
+    svg.addEventListener("pointercancel", endPointer);
+    svg.addEventListener("wheel", (event) => {
+        event.preventDefault();
+        zoomAt(event.deltaY < 0 ? 1.15 : 1 / 1.15, toSvgPoint(event));
+    }, { passive: false });
+
+    const center = () => ({
+        x: svg.viewBox.baseVal.width / 2,
+        y: svg.viewBox.baseVal.height / 2
+    });
+    document.getElementById("graph-zoom-in")?.addEventListener("click", () => zoomAt(1.2, center()));
+    document.getElementById("graph-zoom-out")?.addEventListener("click", () => zoomAt(1 / 1.2, center()));
+    document.getElementById("graph-zoom-reset")?.addEventListener("click", () => {
+        zoom = 1;
+        pan = { x: 0, y: 0 };
+        initialPositions.forEach((point, id) => updateNode(id, { ...point }));
+        updateViewport();
+    });
+    svg.style.cursor = "grab";
+    updateViewport();
+})();
+</script>
+{% endblock %}

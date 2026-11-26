@@ -16,6 +16,14 @@
             {% endfor %}
         {% endif %}
     {% endwith %}
+    {% if categoria == 'MOVILES' and request.args.get('acta_devolucion') %}
+    <div class="alert alert-primary d-flex align-items-center justify-content-between gap-2 shadow-sm" role="status">
+        <span>El formato de devolución está listo.</span>
+        <a class="btn btn-primary btn-sm text-nowrap" href="{{ url_for('descargar_acta', nombre_archivo=request.args.get('acta_devolucion')) }}">
+            <i class="bi bi-file-earmark-word me-1"></i> Descargar formato Word
+        </a>
+    </div>
+    {% endif %}
 
     <!-- Breadcrumb -->
     <nav class="breadcrumb-sisgemosi mb-3 no-print" aria-label="breadcrumb">
@@ -281,7 +289,7 @@
 
 <!-- MODAL: DEVOLUCIÓN -->
 <div class="modal fade" id="modalDevolucion" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-dialog modal-dialog-centered {% if categoria == 'MOVILES' %}modal-lg modal-dialog-scrollable{% endif %}">
         <form action="/devolver" method="POST" class="modal-content">
             <div class="modal-header bg-warning text-dark">
                 <h5 class="modal-title">Recepción de Bien a Almacén</h5>
@@ -290,6 +298,70 @@
             <div class="modal-body">
                 <input type="hidden" name="prestamo_id" id="devolucion_prestamo_id">
                 <p>¿Confirmar la recepción del bien <strong id="devolucion_equipo_texto"></strong> y retornar a <strong>EN ALMACÉN</strong>?</p>
+                {% if categoria == 'MOVILES' %}
+                <div class="border rounded p-3 mb-3 bg-light">
+                    <h6 class="fw-bold text-primary">Formato de devolución de equipo móvil</h6>
+                    <div class="row g-2">
+                        <div class="col-12">
+                            <label class="form-label mb-1">Motivo de devolución</label>
+                            <select name="motivo_devolucion" class="form-select" required>
+                                <option value="">Seleccione un motivo</option>
+                                <option value="contrato">Término de contrato</option>
+                                <option value="reasignacion">Reasignación / traslado</option>
+                                <option value="renovacion">Renovación de equipo</option>
+                                <option value="cese">Cese / renuncia</option>
+                                <option value="otro">Otro</option>
+                            </select>
+                            <input type="text" name="motivo_otro" class="form-control mt-2" placeholder="Especifique otro motivo">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label mb-1">Unidad / área</label>
+                            <input type="text" name="unidad_area" class="form-control" value="UT APURIMAC">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label mb-1">SIM Card (ICCID)</label>
+                            <input type="text" name="iccid" class="form-control" inputmode="numeric" pattern="[0-9]{1,30}" maxlength="30">
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label mb-1">Estado del equipo recibido</label>
+                            <select name="estado_devolucion" class="form-select" required>
+                                <option value="">Seleccione el estado</option>
+                                <option value="OPERATIVO">Operativo</option>
+                                <option value="REGULAR">Regular</option>
+                                <option value="INOPERATIVO">Inoperativo</option>
+                            </select>
+                        </div>
+                        {% for campo, etiqueta in [('cargador', 'Cargador con cable USB'), ('audifonos', 'Audífonos / Handsfree'), ('otros', 'Funda / Protecciones / otros')] %}
+                        <div class="col-12 col-md-4">
+                            <label class="form-label mb-1">{{ etiqueta }}</label>
+                            <select name="accesorio_{{ campo }}" class="form-select accesorio-presencia" data-accesorio="{{ campo }}" required>
+                                <option value="">¿Recibido?</option>
+                                <option value="SI">Sí</option>
+                                <option value="NO">No</option>
+                            </select>
+                            <select name="estado_{{ campo }}" class="form-select mt-1 accesorio-estado" data-accesorio="{{ campo }}" aria-label="Estado: {{ etiqueta }}">
+                                <option value="">Estado</option>
+                                <option value="BUENO">Bueno</option>
+                                <option value="REGULAR">Regular</option>
+                                <option value="MALO">Malo</option>
+                            </select>
+                            {% if campo == 'otros' %}
+                            <input type="text" name="accesorio_otros_detalle" class="form-control mt-1" placeholder="Especifique otros">
+                            {% endif %}
+                        </div>
+                        {% endfor %}
+                        <div class="col-12">
+                            <label class="form-label mb-1">Recibí conforme (UTI)</label>
+                            <div class="row g-2">
+                                <div class="col-md-8"><input type="text" name="recibe_nombre" class="form-control" value="ESCOBEDO MIRANDA VLADIMIR CLAUDIO" placeholder="Apellidos y nombres de quien recibe (UTI)" aria-label="Apellidos y nombres de quien recibe (UTI)" required></div>
+                                <div class="col-md-4"><input type="text" name="recibe_dni" class="form-control" value="70309348" placeholder="DNI" aria-label="DNI de quien recibe (UTI)" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required></div>
+                                <div class="col-md-8"><input type="text" name="coordinador_nombre" class="form-control" value="MIGUEL ANGEL CHAMBI CCALLA" placeholder="Apellidos y nombres de jefatura / coordinación" aria-label="Nombre del jefe o coordinador" required></div>
+                                <div class="col-md-4"><input type="text" name="coordinador_dni" class="form-control" value="23903407" placeholder="DNI" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" aria-label="DNI del jefe o coordinador" required></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                {% endif %}
                 <div class="mb-3">
                     <label class="form-label"><i class="bi bi-clipboard-check me-1 text-primary"></i>Observaciones de Recepción / Estado:</label>
                     <textarea name="observaciones_devolucion" class="form-control" rows="2" placeholder="Ej: Devuelto en buen estado operativo, pantalla intacta."></textarea>
@@ -551,6 +623,18 @@ function abrirModalDevolucion(id, texto) {
     document.getElementById('devolucion_equipo_texto').innerText = texto;
     new bootstrap.Modal(document.getElementById('modalDevolucion')).show();
 }
+
+document.querySelectorAll('.accesorio-presencia').forEach(select => {
+    select.addEventListener('change', () => {
+        const estado = document.querySelector(`.accesorio-estado[data-accesorio="${select.dataset.accesorio}"]`);
+        estado.required = select.value === 'SI';
+        if (select.value !== 'SI') estado.value = '';
+        if (select.dataset.accesorio === 'otros') {
+            const detalle = document.querySelector('[name="accesorio_otros_detalle"]');
+            detalle.required = select.value === 'SI';
+        }
+    });
+});
 
 function abrirModalEditar(id, codigo, descripcion, marca, modelo, serie, celularInstitucional, estadoConservacion, color, sede, observaciones) {
     document.getElementById('edit_equipo_id').value = id;

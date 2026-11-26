@@ -47,6 +47,9 @@
                     {% if usuario_tiene_permiso('prestamos', 'ver') %}<a class="btn btn-primary btn-sm nav-link-custom px-3" href="/prestamos" data-bs-toggle="tooltip" title="Gestión de préstamos de bienes">
                         <i class="bi bi-laptop me-1"></i> Préstamos
                     </a>{% endif %}
+                    {% if usuario_tiene_permiso('bienes_patrimoniales', 'ver') %}<a class="btn btn-outline-warning btn-sm nav-link-custom px-3 fw-bold" href="/bienes-patrimoniales" data-bs-toggle="tooltip" title="Ubicación física de los bienes patrimoniales">
+                        <i class="bi bi-geo-alt-fill me-1"></i> Bienes Patrimoniales CAD
+                    </a>{% endif %}
                     {% if usuario_tiene_permiso('tokens', 'ver') %}<a class="btn btn-outline-info btn-sm nav-link-custom px-3 fw-bold" href="/tokens" data-bs-toggle="tooltip" title="Certificados y tokens digitales">
                         <i class="bi bi-key-fill me-1"></i> Gestión de Tokens
                     </a>{% endif %}
@@ -61,6 +64,9 @@
                     </a>{% endif %}
                     {% if usuario_tiene_permiso('documentaria', 'ver') %}<a class="btn btn-success btn-sm nav-link-custom px-3 fw-bold" href="/gestion-documentaria" data-bs-toggle="tooltip" title="Registro de documentos oficiales">
                         <i class="bi bi-folder-check me-1"></i> Gestión Documentaria
+                    </a>{% endif %}
+                    {% if usuario_tiene_permiso('documentaria', 'ver') %}<a class="btn btn-outline-success btn-sm nav-link-custom px-3 fw-bold" href="/analista-documental" data-bs-toggle="tooltip" title="Conexiones, referencias y análisis local de documentos SGD">
+                        <i class="bi bi-diagram-3-fill me-1"></i> Analista Documental
                     </a>{% endif %}
                     {% if usuario_tiene_permiso('sgd', 'ver') %}<a class="btn btn-danger btn-sm nav-link-custom px-3 fw-bold" href="/sgd" data-bs-toggle="tooltip" title="Monitor del Sistema de Gestión Documental">
                         <i class="bi bi-file-earmark-bar-graph me-1"></i> Monitor SGD

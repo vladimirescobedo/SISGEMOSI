@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Matemáticas Divertidas Perú - CNEB</title>
+
+  <!-- Tipografía amigable para educación primaria -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;600;700;800&family=Quicksand:wght@600;700&display=swap" rel="stylesheet">
+
+  <!-- Estilos del proyecto -->
+  <link rel="stylesheet" href="./src/styles/main.css">
+</head>
+<body>
+
+  <!-- Barra Superior de Navegación y Controles -->
+  <header class="header-bar">
+    <div class="logo-area">
+      <span class="logo-icon">🇵🇪🦙</span>
+      <div>
+        <h1 class="logo-title">Matemáticas Divertidas</h1>
+        <span class="cneb-tag">CNEB Ciclo III • 2.° Grado</span>
+      </div>
+    </div>
+
+    <div class="sound-controls">
+      <button id="btn-toggle-voice" class="btn-icon" title="Activar/Desactivar voz de los personajes">
+        🗣️ Voz: ON
+      </button>
+      <button id="btn-toggle-sound" class="btn-icon" title="Activar/Desactivar efectos de sonido">
+        🔊 Efectos: ON
+      </button>
+    </div>
+  </header>
+
+  <!-- Contenedor Principal de la Aplicación -->
+  <main class="app-container" id="app-root">
+
+    <!-- Escenario: La Bodega de don Mateo -->
+    <section class="bodega-stage">
+      <!-- Toldo de la bodega -->
+      <div class="bodega-awning"></div>
+
+      <!-- Cuadro de Diálogo Interactivo de Don Mateo -->
+      <div class="dialogue-box">
+        <div class="dialogue-avatar" id="dialogue-avatar">👨🏽‍🦳</div>
+        <div class="dialogue-content">
+          <div class="dialogue-speaker" id="dialogue-name">Don Mateo</div>
+          <p class="dialogue-text" id="dialogue-text">
+            ¡Cargando la bodega de don Mateo...!
+          </p>
+        </div>
+      </div>
+
+      <!-- Área de la Misión / Instrucción Dinámica -->
+      <div class="mission-box" id="mission-instruction">
+        <!-- El contenido se actualiza según la escena -->
+      </div>
+
+      <!-- Mostrador Principal (Frutería y Bandeja de Pago) -->
+      <div class="stage-main-area">
+
+        <!-- Estante de Frutas con Precios -->
+        <div class="fruits-shelf">
+          <div class="shelf-title">
+            <span>🛒 Mostrador de Frutas Frescas</span>
+          </div>
+          <div class="fruit-items-grid">
+            <div class="fruit-card">
+              <span class="fruit-icon">🍎</span>
+              <div class="fruit-name">Manzanas Delicia</div>
+              <div class="price-tag">S/ 4.00</div>
+            </div>
+            <div class="fruit-card">
+              <span class="fruit-icon">🍊</span>
+              <div class="fruit-name">Mandarinas</div>
+              <div class="price-tag">S/ 7.00</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bandeja de Pago de Don Mateo -->
+        <div class="tray-wrapper" id="tray-container">
+          <!-- Montado por CoinTray.js -->
+        </div>
+
+      </div>
+
+      <!-- Monedero Interactivo de Lucía -->
+      <div class="pouch-section" id="pouch-container">
+        <!-- Montado por CoinTray.js -->
+      </div>
+
+      <!-- Recta Numérica en el Mostrador -->
+      <div class="number-line-container">
+        <div class="number-line-header">
+          <span class="number-line-title">📏 Recta Numérica de Don Mateo (0 al 15)</span>
+          <span id="recta-step-indicator" style="font-weight: 700; color: #d97706; font-size: 0.9rem;"></span>
+        </div>
+        <div id="number-line-stage">
+          <!-- Montado por NumberLine.js -->
+        </div>
+      </div>
+
+    </section>
+
+  </main>
+
+  <!-- Script Principal de la Aplicación -->
+  <script type="module" src="./src/main.js"></script>
+
+</body>
+</html>

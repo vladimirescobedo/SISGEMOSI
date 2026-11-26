@@ -330,8 +330,8 @@
                     <input type="text" name="apellido_materno" class="form-control" required placeholder="Materno">
                 </div>
                 <div class="col-md-4">
-                    <label class="form-label fw-bold"><i class="bi bi-person-workspace me-1 text-primary"></i>Cargo y perfil de accesos *</label>
-                    <select name="perfil_cargo_id" id="nuevoPerfilCargoId" class="form-select" required>
+                    <label class="form-label fw-bold"><i class="bi bi-person-workspace me-1 text-primary"></i>Cargo y perfil de accesos</label>
+                    <select name="perfil_cargo_id" id="nuevoPerfilCargoId" class="form-select">
                         <option value="">-- Seleccione un cargo validado --</option>
                         {% for perfil in perfiles_cargo_nuevo %}
                         <option value="{{ perfil.id }}">{{ perfil.cargo }} · {{ perfil.asignaciones|length }} accesos</option>
@@ -365,11 +365,11 @@
                 <div class="col-12">
                     <div class="alert alert-info mb-2">
                         <strong><i class="bi bi-shield-check me-1"></i>Accesos automáticos según el cargo</strong>
-                        <div class="small">Primero defina y valide los sistemas y permisos del cargo en “Cargos y sistemas asignados”. Al seleccionar el cargo se cargarán aquí; el contrato o régimen no limita la selección.</div>
+                        <div class="small">Si selecciona un cargo validado, sus accesos se cargarán aquí. Puede registrar al trabajador sin seleccionar un cargo; el contrato o régimen no limita la selección.</div>
                     </div>
                     {% if not perfiles_cargo_nuevo %}
-                    <div class="alert alert-warning">
-                        No hay cargos con una matriz validada. Configure los accesos por cargo antes de registrar personal.
+                    <div class="alert alert-info">
+                        No hay cargos con una matriz validada. Puede registrar al trabajador sin asignarle cargo ni perfil de accesos por ahora.
                         {% if usuario_tiene_permiso('cargos_asignaciones', 'ver') %}
                         <a href="{{ url_for('cargos_asignaciones_ut') }}" class="alert-link">Ir a Cargos y sistemas asignados</a>.
                         {% endif %}
@@ -385,7 +385,7 @@
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
-                <button type="submit" class="btn btn-primary fw-bold" {% if not perfiles_cargo_nuevo %}disabled{% endif %}>Guardar Trabajador</button>
+                <button type="submit" class="btn btn-primary fw-bold">Guardar Trabajador</button>
             </div>
         </form>
     </div>
@@ -685,11 +685,5 @@ function validarExportacionTrabajadores(event) {
     return true;
 }
 
-document.getElementById('formNuevoTrabajador').addEventListener('submit', function(event) {
-    if (!document.getElementById('nuevoPerfilCargoId').value) {
-        event.preventDefault();
-        alert('Seleccione un cargo con matriz de accesos validada.');
-    }
-});
 </script>
 {% endblock %}

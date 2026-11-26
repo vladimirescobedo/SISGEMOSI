@@ -11,7 +11,7 @@
         <div class="card-body d-flex flex-wrap justify-content-between align-items-center gap-3">
             <div>
                 <h3 class="fw-bold text-primary mb-1"><i class="bi bi-key-fill me-2"></i>Gestión de Tokens y Certificados Digitales</h3>
-                <p class="text-muted mb-0">Registro de vigencias, renovación y retiro de certificados de trabajadores y participantes externos.</p>
+                <p class="text-muted mb-0">Registro de certificados y descarga del acta de entrega de cada token.</p>
             </div>
             <div class="d-flex flex-wrap gap-2 no-print">
                 {% if usuario_tiene_permiso('tokens', 'modificar') %}
@@ -36,8 +36,9 @@
         </div>
         {% if usuario_tiene_permiso('tokens', 'modificar') %}
         <div class="card-footer bg-light small text-muted">
-            Excel .xlsx: encabezados requeridos DNI, apellidos, nombres, tipo de certificado, fecha de inicio y fecha de expiración.
-            Los participantes externos se registran directamente desde los datos del archivo.
+            Se aceptan archivos .xlsx con DNI, apellidos, nombres, tipo de certificado y fecha de expiración.
+            Si el archivo no incluye fecha de inicio, se registra la fecha de importación. Los certificados PC se muestran como PARA PC;
+            las filas sin fecha de expiración no se importan.
         </div>
         {% endif %}
     </div>
@@ -113,13 +114,14 @@
                         <th>N°</th><th>DNI</th><th>APELL. PATERNO</th><th>APELL. MATERNO</th>
                         <th>NOMBRES</th><th>CARGO</th><th>OFICINA</th><th>CORREO</th>
                         <th>TITULAR</th><th>N° RESOLUCIÓN</th>
-                        <th>TIPO CERTIFICADO</th><th>FECHA INICIO</th><th>FECHA EXPIRACIÓN</th>
+                        <th>TIPO CERTIFICADO</th><th>N° SERIE</th><th>N° ACTA ENTREGA</th><th>HOST DE PC</th>
+                        <th>FECHA INICIO</th><th>FECHA EXPIRACIÓN</th>
                         <th>ESTADO / ALERTA</th><th class="no-print">ACCIONES</th>
                     </tr>
                 </thead>
                 <tbody>
                     {% for cert in certificados %}
-                    <tr data-busqueda="{{ cert.dni }} {{ cert.apellido_paterno }} {{ cert.apellido_materno }} {{ cert.nombres }} {{ cert.cargo }} {{ cert.oficina }} {{ cert.correo }} {{ cert.numero_resolucion }} {{ cert.tipo_certificado }}">
+                    <tr data-busqueda="{{ cert.dni }} {{ cert.apellido_paterno }} {{ cert.apellido_materno }} {{ cert.nombres }} {{ cert.cargo }} {{ cert.oficina }} {{ cert.correo }} {{ cert.numero_resolucion }} {{ cert.tipo_certificado }} {{ cert.numero_serie }} {{ cert.numero_acta_entrega }} {{ cert.nombre_host }}">
                         <td>{{ loop.index }}</td>
                         <td class="fw-bold">{{ cert.dni }}</td>
                         <td>{{ cert.apellido_paterno }}</td>
@@ -128,9 +130,17 @@
                         <td>{{ cert.cargo or '-' }}</td>
                         <td>{{ cert.oficina or '-' }}</td>
                         <td>{{ cert.correo or '-' }}</td>
-                        <td>{% if cert.trabajador_id %}Personal{% elif cert.numero_resolucion %}Miembro del comité{% else %}Registro previo{% endif %}</td>
+                        <td>
+                            {% if cert.titular_tipo == 'PERSONAL' %}Personal de planta
+                            {% elif cert.titular_tipo == 'TERCERO' %}Tercero
+                            {% elif cert.titular_tipo == 'COMITE' %}Miembro del comité
+                            {% else %}Registro previo{% endif %}
+                        </td>
                         <td>{{ cert.numero_resolucion or '-' }}</td>
                         <td>{{ cert.tipo_certificado }}</td>
+                        <td>{{ cert.numero_serie or '-' }}</td>
+                        <td>{{ cert.numero_acta_entrega or '-' }}</td>
+                        <td>{{ cert.nombre_host or '-' }}</td>
                         <td class="text-nowrap">{{ cert.fecha_inicio_display }}</td>
                         <td class="text-nowrap">{{ cert.fecha_caducidad_display }}</td>
                         <td>
@@ -149,13 +159,26 @@
                                 data-nombres="{{ cert.nombres }}" data-cargo="{{ cert.cargo or '' }}"
                                 data-oficina="{{ cert.oficina or '' }}" data-correo="{{ cert.correo or '' }}"
                                 data-trabajador-id="{{ cert.trabajador_id or '' }}"
+                                data-titular-tipo="{{ cert.titular_tipo or '' }}"
                                 data-numero-resolucion="{{ cert.numero_resolucion or '' }}"
                                 data-tipo-certificado="{{ cert.tipo_certificado }}"
+                                data-numero-serie="{{ cert.numero_serie or '' }}"
+                                data-numero-acta="{{ cert.numero_acta_entrega or '' }}"
+                                data-gestora-compras-id="{{ cert.gestora_compras_id or '' }}"
+                                data-nombre-host="{{ cert.nombre_host or '' }}"
                                 data-fecha-inicio="{{ cert.fecha_inicio }}"
                                 data-fecha-caducidad="{{ cert.fecha_caducidad }}"
                                 title="Editar o registrar renovación">
                                 <i class="bi bi-pencil-square"></i>
                             </button>
+                            {% endif %}
+                            {% if cert.tipo_certificado == 'TOKEN' and cert.numero_acta_entrega and usuario_tiene_permiso('tokens', 'ver') %}
+                            <a class="btn btn-sm btn-outline-success"
+                                href="{{ url_for('descargar_acta_entrega_token', certificado_id=cert.id) }}"
+                                title="Descargar acta de entrega {{ cert.numero_acta_entrega }}"
+                                aria-label="Descargar acta de entrega {{ cert.numero_acta_entrega }}">
+                                <i class="bi bi-file-earmark-arrow-down"></i> Descargar acta
+                            </a>
                             {% endif %}
                             {% if cert.estado == 'VIGENTE' and usuario_tiene_permiso('tokens', 'eliminar') %}
                             <form class="d-inline" method="POST" action="{{ url_for('retirar_token', certificado_id=cert.id) }}" onsubmit="return confirm('¿Retirar este certificado? Se conservará el historial.');">
@@ -166,7 +189,7 @@
                     </tr>
                     {% endfor %}
                     {% if not certificados %}
-                    <tr><td colspan="15" class="text-center text-muted py-4">No hay certificados para este filtro.</td></tr>
+                    <tr><td colspan="18" class="text-center text-muted py-4">No hay certificados para este filtro.</td></tr>
                     {% endif %}
                 </tbody>
             </table>
@@ -186,7 +209,8 @@
                 <div class="col-md-6">
                     <label class="form-label">Titular del certificado *</label>
                     <select class="form-select js-tipo-titular" name="tipo_titular" required>
-                        <option value="PERSONAL">Personal del padrón actualizado</option>
+                        <option value="PERSONAL">Personal de planta (padrón actualizado)</option>
+                        <option value="TERCERO">Tercero (no pertenece a la entidad)</option>
                         <option value="COMITE">Miembro del Comité de Gestión de Compras</option>
                     </select>
                 </div>
@@ -218,14 +242,35 @@
                 </div>
                 <div class="col-md-6">
                     <label class="form-label">Tipo de certificado digital *</label>
-                    <select class="form-select" name="tipo_certificado" required>
+                    <select class="form-select js-tipo-certificado" name="tipo_certificado" required>
                         <option value="TOKEN">CERTIFICADO DIGITAL TOKEN</option>
                         <option value="PARA PC">CERTIFICADO DIGITAL PARA PC</option>
                     </select>
                 </div>
+                <div class="col-md-6 js-campo-serie">
+                    <label class="form-label">Número de serie del token *</label>
+                    <input class="form-control js-numero-serie" name="numero_serie" maxlength="150">
+                </div>
+                <div class="col-md-6 js-campo-acta">
+                    <label class="form-label">Número de acta de entrega *</label>
+                    <input class="form-control" name="numero_acta_entrega" placeholder="001-2026" pattern="[0-9]{3}-[0-9]{4}" maxlength="8" title="Use el formato 001-2026">
+                </div>
+                <div class="col-md-6 js-campo-gestora" hidden>
+                    <label class="form-label">Gestora de compras que autoriza *</label>
+                    <select class="form-select js-gestora-compras" name="gestora_compras_id">
+                        <option value="">Seleccione una gestora de compras</option>
+                        {% for gestora in gestoras_compras %}
+                        <option value="{{ gestora.id }}">{{ gestora.nombres }} {{ gestora.apellido_paterno }} {{ gestora.apellido_materno }} — {{ gestora.cargo }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-6 js-campo-host" hidden>
+                    <label class="form-label">Nombre del host de la PC</label>
+                    <input class="form-control js-nombre-host" name="nombre_host" maxlength="255">
+                </div>
                 <div class="col-md-6"><label class="form-label">Fecha de inicio *</label><input class="form-control" type="date" name="fecha_inicio" required></div>
                 <div class="col-md-6"><label class="form-label">Fecha de caducidad *</label><input class="form-control" type="date" name="fecha_caducidad" required></div>
-                <div class="col-12"><small class="text-muted">Los datos del personal se consultan del padrón actualizado. Para miembros del comité, ingrese sus datos y el número de resolución. Registre una nueva fila para preservar el historial de renovaciones.</small></div>
+                <div class="col-12"><small class="text-muted">Los tokens requieren serie y número de acta (formato 001-2026). Para terceros y miembros del comité, seleccione la gestora que autoriza la entrega. Para personal de planta, seleccione al titular del padrón.</small></div>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
@@ -246,7 +291,8 @@
                 <div class="col-md-6">
                     <label class="form-label">Titular del certificado *</label>
                     <select class="form-select js-tipo-titular" name="tipo_titular" required>
-                        <option value="PERSONAL">Personal del padrón actualizado</option>
+                        <option value="PERSONAL">Personal de planta (padrón actualizado)</option>
+                        <option value="TERCERO">Tercero (no pertenece a la entidad)</option>
                         <option value="COMITE">Miembro del Comité de Gestión de Compras</option>
                     </select>
                 </div>
@@ -278,10 +324,31 @@
                 </div>
                 <div class="col-md-6">
                     <label class="form-label">Tipo de certificado digital *</label>
-                    <select class="form-select" name="tipo_certificado" id="edit_token_tipo" required>
+                    <select class="form-select js-tipo-certificado" name="tipo_certificado" id="edit_token_tipo" required>
                         <option value="TOKEN">CERTIFICADO DIGITAL TOKEN</option>
                         <option value="PARA PC">CERTIFICADO DIGITAL PARA PC</option>
                     </select>
+                </div>
+                <div class="col-md-6 js-campo-serie">
+                    <label class="form-label">Número de serie del token *</label>
+                    <input class="form-control js-numero-serie" name="numero_serie" id="edit_token_numero_serie" maxlength="150">
+                </div>
+                <div class="col-md-6 js-campo-acta">
+                    <label class="form-label">Número de acta de entrega *</label>
+                    <input class="form-control" name="numero_acta_entrega" id="edit_token_acta" placeholder="001-2026" pattern="[0-9]{3}-[0-9]{4}" maxlength="8" title="Use el formato 001-2026">
+                </div>
+                <div class="col-md-6 js-campo-gestora" hidden>
+                    <label class="form-label">Gestora de compras que autoriza *</label>
+                    <select class="form-select js-gestora-compras" name="gestora_compras_id" id="edit_token_gestora">
+                        <option value="">Seleccione una gestora de compras</option>
+                        {% for gestora in gestoras_compras %}
+                        <option value="{{ gestora.id }}">{{ gestora.nombres }} {{ gestora.apellido_paterno }} {{ gestora.apellido_materno }} — {{ gestora.cargo }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-6 js-campo-host" hidden>
+                    <label class="form-label">Nombre del host de la PC</label>
+                    <input class="form-control js-nombre-host" name="nombre_host" id="edit_token_nombre_host" maxlength="255">
                 </div>
                 <div class="col-md-6"><label class="form-label">Fecha de inicio *</label><input class="form-control" type="date" name="fecha_inicio" id="edit_token_inicio" required></div>
                 <div class="col-md-6"><label class="form-label">Fecha de caducidad *</label><input class="form-control" type="date" name="fecha_caducidad" id="edit_token_caducidad" required></div>
@@ -306,23 +373,58 @@
     });
 
     document.querySelectorAll('.modal form').forEach(function (formulario) {
+        const tipoCertificado = formulario.querySelector('.js-tipo-certificado');
+        if (tipoCertificado) {
+            const campoSerie = formulario.querySelector('.js-campo-serie');
+            const numeroSerie = formulario.querySelector('[name="numero_serie"]');
+            const campoHost = formulario.querySelector('.js-campo-host');
+            const campoActa = formulario.querySelector('.js-campo-acta');
+            const numeroActa = formulario.querySelector('[name="numero_acta_entrega"]');
+            tipoCertificado.addEventListener('change', function () {
+                const esToken = tipoCertificado.value === 'TOKEN';
+                campoSerie.hidden = !esToken;
+                numeroSerie.required = esToken;
+                numeroSerie.disabled = !esToken;
+                campoHost.hidden = esToken;
+                campoActa.hidden = !esToken;
+                numeroActa.required = esToken;
+                numeroActa.disabled = !esToken;
+            });
+            tipoCertificado.dispatchEvent(new Event('change'));
+        }
         const titular = formulario.querySelector('.js-tipo-titular');
         if (!titular) return;
         const selectorPersonal = formulario.querySelector('.js-selector-personal');
         const personal = formulario.querySelector('.js-personal-id');
+        const gestora = formulario.querySelector('.js-gestora-compras');
+        const campoGestora = formulario.querySelector('.js-campo-gestora');
         const resolucion = formulario.querySelector('[name="numero_resolucion"]');
         const resolucionContenedor = formulario.querySelector('.js-resolucion');
-        const camposPersonales = ['.js-dni', '.js-paterno', '.js-materno', '.js-nombres', '.js-cargo', '.js-correo'];
+        const camposIdentidad = ['.js-dni', '.js-paterno', '.js-materno', '.js-nombres', '.js-cargo', '.js-correo'];
         function actualizarTitular() {
             const esPersonal = titular.value === 'PERSONAL';
+            const esComite = titular.value === 'COMITE';
+            const esToken = tipoCertificado.value === 'TOKEN';
             selectorPersonal.hidden = !esPersonal;
-            resolucionContenedor.hidden = esPersonal;
-            resolucion.required = !esPersonal;
-            camposPersonales.forEach(function (selector) {
+            personal.required = esPersonal;
+            resolucionContenedor.hidden = !esComite;
+            resolucion.required = esComite;
+            campoGestora.hidden = !esToken || esPersonal;
+            gestora.required = esToken && !esPersonal;
+            gestora.disabled = !esToken || esPersonal;
+            camposIdentidad.forEach(function (selector) {
                 const campo = formulario.querySelector(selector);
                 campo.readOnly = esPersonal;
-                if (selector === '.js-cargo') campo.required = !esPersonal;
+                campo.disabled = false;
+                if (selector !== '.js-correo') {
+                    campo.required = selector !== '.js-cargo' || esComite || esToken;
+                }
             });
+            if (!esPersonal) {
+                personal.value = '';
+            } else {
+                gestora.value = '';
+            }
         }
         personal.addEventListener('change', function () {
             const opcion = personal.selectedOptions[0];
@@ -335,6 +437,7 @@
             formulario.querySelector('.js-correo').value = opcion.dataset.correo;
         });
         titular.addEventListener('change', actualizarTitular);
+        tipoCertificado.addEventListener('change', actualizarTitular);
         actualizarTitular();
     });
 
@@ -342,6 +445,10 @@
         boton.addEventListener('click', function () {
             const datos = boton.dataset;
             document.getElementById('formEditarCertificado').action = '/tokens/editar/' + datos.id;
+            const formulario = document.getElementById('formEditarCertificado');
+            formulario.querySelector('.js-tipo-titular').value =
+                datos.titularTipo || (datos.trabajadorId ? 'PERSONAL' : datos.numeroResolucion ? 'COMITE' : 'TERCERO');
+            formulario.querySelector('.js-tipo-titular').dispatchEvent(new Event('change'));
             document.getElementById('edit_token_dni').value = datos.dni;
             document.getElementById('edit_token_paterno').value = datos.apellidoPaterno;
             document.getElementById('edit_token_materno').value = datos.apellidoMaterno;
@@ -349,15 +456,17 @@
             document.getElementById('edit_token_cargo').value = datos.cargo;
             document.getElementById('edit_token_oficina').value = datos.oficina;
             document.getElementById('edit_token_correo').value = datos.correo;
-            const formulario = document.getElementById('formEditarCertificado');
-            formulario.querySelector('.js-tipo-titular').value = datos.trabajadorId ? 'PERSONAL' : 'COMITE';
             formulario.querySelector('.js-personal-id').value = datos.trabajadorId;
             document.getElementById('edit_token_resolucion').value = datos.numeroResolucion;
             document.getElementById('edit_token_tipo').value =
                 /PC|SOFTWARE/i.test(datos.tipoCertificado) ? 'PARA PC' : 'TOKEN';
+            document.getElementById('edit_token_numero_serie').value = datos.numeroSerie || '';
+            document.getElementById('edit_token_acta').value = datos.numeroActa || '';
+            document.getElementById('edit_token_nombre_host').value = datos.nombreHost || '';
+            formulario.querySelector('.js-gestora-compras').value = datos.gestoraComprasId || '';
+            document.getElementById('edit_token_tipo').dispatchEvent(new Event('change'));
             document.getElementById('edit_token_inicio').value = datos.fechaInicio;
             document.getElementById('edit_token_caducidad').value = datos.fechaCaducidad;
-            formulario.querySelector('.js-tipo-titular').dispatchEvent(new Event('change'));
             bootstrap.Modal.getOrCreateInstance(document.getElementById('modalEditarCertificado')).show();
         });
     });

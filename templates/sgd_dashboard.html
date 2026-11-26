@@ -1,0 +1,369 @@
+{% extends "base.html" %}
+{% block content %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+
+<nav class="breadcrumb-sisgemosi mb-3 no-print" aria-label="breadcrumb">
+    <a href="/"><i class="bi bi-house-door me-1"></i>Inicio</a>
+    <span class="mx-2 text-muted">/</span>
+    <a href="/sgd">Monitor SGD</a>
+    <span class="mx-2 text-muted">/</span>
+    <span class="text-muted fw-bold">Dashboard histórico</span>
+</nav>
+
+<ul class="nav nav-tabs mb-3 no-print">
+    <li class="nav-item">
+        <a class="nav-link fw-bold" href="/sgd"><i class="bi bi-file-earmark-text me-1"></i>Monitor de cortes</a>
+    </li>
+    <li class="nav-item">
+        <a class="nav-link active fw-bold" href="/sgd/analisis"><i class="bi bi-graph-up-arrow me-1"></i>Dashboard histórico</a>
+    </li>
+</ul>
+
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div>
+        <h3 class="fw-bold text-primary mb-1"><i class="bi bi-graph-up-arrow me-2"></i>Evolución de reportes SGD</h3>
+        <p class="text-muted mb-0">Compara documentos recibidos y no leídos a partir de los cortes guardados.</p>
+    </div>
+</div>
+
+<div class="card shadow-sm border-0 mb-4 no-print">
+    <div class="card-body">
+        <form action="/sgd/analisis" method="GET" class="row g-3 align-items-end">
+            <div class="col-12 col-sm-6 col-lg-3">
+                <label for="sgdDesde" class="form-label fw-bold">Desde</label>
+                <input type="date" id="sgdDesde" name="desde" class="form-control" value="{{ fecha_inicio }}" max="{{ fecha_fin_default }}">
+            </div>
+            <div class="col-12 col-sm-6 col-lg-3">
+                <label for="sgdHasta" class="form-label fw-bold">Hasta</label>
+                <input type="date" id="sgdHasta" name="hasta" class="form-control" value="{{ fecha_fin }}" min="{{ fecha_inicio_default }}">
+            </div>
+            <div class="col-12 col-sm-6 col-lg-3">
+                <label for="sgdFrecuencia" class="form-label fw-bold">Agrupar por</label>
+                <select id="sgdFrecuencia" name="frecuencia" class="form-select">
+                    <option value="QUINCENAL" {% if frecuencia == 'QUINCENAL' %}selected{% endif %}>Quincenal</option>
+                    <option value="MENSUAL" {% if frecuencia == 'MENSUAL' %}selected{% endif %}>Mensual</option>
+                    <option value="ANUAL" {% if frecuencia == 'ANUAL' %}selected{% endif %}>Anual</option>
+                </select>
+            </div>
+            <div class="col-12 col-sm-6 col-lg-3 d-flex gap-2">
+                <button type="submit" class="btn btn-primary flex-grow-1"><i class="bi bi-funnel me-1"></i>Aplicar</button>
+                <a class="btn btn-outline-secondary" href="/sgd/analisis" title="Mostrar todo el historial"><i class="bi bi-arrow-counterclockwise"></i></a>
+            </div>
+        </form>
+        <div class="small text-muted mt-2">
+            La tendencia y el detalle incluyen cada corte individual. El resumen por período muestra el último corte de cada tipo dentro de cada quincena, mes o año.
+        </div>
+    </div>
+</div>
+
+{% set no_leidos = analisis.resumen.NO_LEIDOS %}
+{% set recibidos = analisis.resumen.RECIBIDOS %}
+<div class="row g-3 mb-4">
+    <div class="col-12 col-md-6 col-xl-3">
+        <div class="card h-100 border-0 border-start border-4 border-danger shadow-sm">
+            <div class="card-body">
+                <div class="text-muted fw-bold small">ÚLTIMO CORTE · NO LEÍDOS</div>
+                {% if no_leidos.actual is not none %}
+                <div class="display-6 fw-bold text-danger">{{ no_leidos.actual }}</div>
+                <div class="small text-muted">{{ no_leidos.periodo_actual }}</div>
+                {% else %}<div class="fs-5 text-muted mt-2">Sin cortes en el rango</div>{% endif %}
+            </div>
+        </div>
+    </div>
+    <div class="col-12 col-md-6 col-xl-3">
+        <div class="card h-100 border-0 border-start border-4 border-warning shadow-sm">
+            <div class="card-body">
+                <div class="text-muted fw-bold small">ÚLTIMO CORTE · RECIBIDOS</div>
+                {% if recibidos.actual is not none %}
+                <div class="display-6 fw-bold text-warning">{{ recibidos.actual }}</div>
+                <div class="small text-muted">{{ recibidos.periodo_actual }}</div>
+                {% else %}<div class="fs-5 text-muted mt-2">Sin cortes en el rango</div>{% endif %}
+            </div>
+        </div>
+    </div>
+    <div class="col-12 col-md-6 col-xl-3">
+        <div class="card h-100 border-0 border-start border-4 border-primary shadow-sm">
+            <div class="card-body">
+                <div class="text-muted fw-bold small">CAMBIO ENTRE PRIMER Y ÚLTIMO CORTE · NO LEÍDOS</div>
+                {% if no_leidos.variacion is not none %}
+                    <div class="fs-2 fw-bold {% if no_leidos.variacion > 0 %}text-danger{% elif no_leidos.variacion < 0 %}text-success{% else %}text-secondary{% endif %}">
+                        {% if no_leidos.variacion > 0 %}+{% endif %}{{ no_leidos.variacion }}
+                    </div>
+                    <div class="small text-muted">en el rango seleccionado{% if no_leidos.variacion_porcentaje is not none %} · {{ '%+.1f'|format(no_leidos.variacion_porcentaje) }}%{% endif %}</div>
+                {% else %}<div class="fs-5 text-muted mt-2">Se requiere más de un corte</div>{% endif %}
+            </div>
+        </div>
+    </div>
+    <div class="col-12 col-md-6 col-xl-3">
+        <div class="card h-100 border-0 border-start border-4 border-info shadow-sm">
+            <div class="card-body">
+                <div class="text-muted fw-bold small">CAMBIO ENTRE PRIMER Y ÚLTIMO CORTE · RECIBIDOS</div>
+                {% if recibidos.variacion is not none %}
+                    <div class="fs-2 fw-bold {% if recibidos.variacion > 0 %}text-primary{% elif recibidos.variacion < 0 %}text-success{% else %}text-secondary{% endif %}">
+                        {% if recibidos.variacion > 0 %}+{% endif %}{{ recibidos.variacion }}
+                    </div>
+                    <div class="small text-muted">en el rango seleccionado{% if recibidos.variacion_porcentaje is not none %} · {{ '%+.1f'|format(recibidos.variacion_porcentaje) }}%{% endif %}</div>
+                {% else %}<div class="fs-5 text-muted mt-2">Se requiere más de un corte</div>{% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+
+{% if analisis.cortes_validos %}
+<div class="row g-3 mb-4">
+    {% for tipo, datos, etiqueta, color in [
+        ('NO_LEIDOS', no_leidos, 'NO LEÍDOS', 'danger'),
+        ('RECIBIDOS', recibidos, 'RECIBIDOS', 'warning')
+    ] %}
+    <div class="col-12 col-md-6">
+        <div class="card border-0 shadow-sm h-100">
+            <div class="card-header bg-{{ color }} {% if color == 'warning' %}text-dark{% else %}text-white{% endif %} fw-bold">
+                Estadísticas de cortes · {{ etiqueta }}
+            </div>
+            <div class="card-body">
+                <div class="row text-center g-3">
+                    <div class="col-6">
+                        <div class="small text-muted">Cortes encontrados</div>
+                        <div class="fs-3 fw-bold">{{ datos.cortes }}</div>
+                    </div>
+                    <div class="col-6">
+                        <div class="small text-muted">Promedio por corte</div>
+                        <div class="fs-3 fw-bold">{{ datos.promedio if datos.promedio is not none else '—' }}</div>
+                    </div>
+                    <div class="col-6">
+                        <div class="small text-muted">Máximo en un corte</div>
+                        <div class="fs-5 fw-bold">{{ datos.maximo if datos.maximo is not none else '—' }}</div>
+                    </div>
+                    <div class="col-6">
+                        <div class="small text-muted">Mínimo en un corte</div>
+                        <div class="fs-5 fw-bold">{{ datos.minimo if datos.minimo is not none else '—' }}</div>
+                    </div>
+                    <div class="col-6">
+                        <div class="small text-muted">Aumentos entre cortes</div>
+                        <div class="fs-5 fw-bold text-danger">{{ datos.aumentos }}</div>
+                    </div>
+                    <div class="col-6">
+                        <div class="small text-muted">Disminuciones entre cortes</div>
+                        <div class="fs-5 fw-bold text-success">{{ datos.disminuciones }}</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+
+<div class="row g-3 mb-4">
+    <div class="col-12">
+        <div class="card border-0 shadow-sm">
+            <div class="card-header bg-dark text-white fw-bold">
+                <i class="bi bi-activity me-2"></i>Evolución de cada corte · {{ analisis.cortes_validos }} reportes encontrados
+            </div>
+            <div class="card-body">
+                <div style="height: 360px; position: relative;">
+                    <canvas id="graficoTendenciaSgd" aria-label="Evolución de documentos no leídos y recibidos"></canvas>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="col-12">
+        <div class="card border-0 shadow-sm">
+            <div class="card-header bg-light fw-bold"><i class="bi bi-calendar-range me-2"></i>Resumen agrupado por período · último corte de cada tipo</div>
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Período</th><th class="text-end">No leídos</th><th class="text-end">Variación</th>
+                            <th class="text-end">Recibidos</th><th class="text-end">Variación</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for fila in analisis.filas %}
+                        <tr>
+                            <td class="fw-semibold">{{ fila.etiqueta }}</td>
+                            <td class="text-end">{% if fila.no_leidos is not none %}{{ fila.no_leidos }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
+                            <td class="text-end">
+                                {% if fila.variacion_no_leidos %}{{ '%+d'|format(fila.variacion_no_leidos.cantidad) }}{% else %}<span class="text-muted">—</span>{% endif %}
+                            </td>
+                            <td class="text-end">{% if fila.recibidos is not none %}{{ fila.recibidos }}{% else %}<span class="text-muted">—</span>{% endif %}</td>
+                            <td class="text-end">
+                                {% if fila.variacion_recibidos %}{{ '%+d'|format(fila.variacion_recibidos.cantidad) }}{% else %}<span class="text-muted">—</span>{% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <div class="card-footer small text-muted">
+                Los cortes dentro de una misma quincena, mes o año no se suman entre sí: se usa el más reciente para el resumen agrupado.
+            </div>
+        </div>
+    </div>
+    <div class="col-12">
+        <div class="card border-0 shadow-sm">
+            <div class="card-header bg-light fw-bold d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <span><i class="bi bi-search me-2"></i>Buscar y revisar los cortes</span>
+                <span class="small text-muted" id="sgdCortesConteo">{{ analisis.cortes_validos }} cortes</span>
+            </div>
+            <div class="card-body border-bottom">
+                <div class="row g-2">
+                    <div class="col-12">
+                        <input type="search" class="form-control" id="buscarCorteSgd" placeholder="Buscar por fecha, nombre de archivo, tipo o número de corte">
+                    </div>
+                </div>
+            </div>
+            {% for tipo, titulo, color in [('NO_LEIDOS', 'DOCUMENTOS NO LEÍDOS', 'danger'), ('RECIBIDOS', 'DOCUMENTOS RECIBIDOS', 'warning')] %}
+            <section class="sgd-seccion-cortes" data-tipo-seccion="{{ tipo }}">
+                <div class="px-3 py-2 {% if color == 'warning' %}bg-warning text-dark{% else %}bg-danger text-white{% endif %} fw-bold d-flex justify-content-between align-items-center">
+                    <span><i class="bi {% if tipo == 'NO_LEIDOS' %}bi-envelope-x-fill{% else %}bi-inboxes-fill{% endif %} me-2"></i>{{ titulo }}</span>
+                    <span class="badge {% if color == 'warning' %}bg-dark{% else %}bg-light text-danger{% endif %}" id="conteo{{ tipo }}">0 cortes</span>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0 tabla-cortes-sgd">
+                        <thead class="table-light">
+                            <tr>
+                                <th><button type="button" class="btn btn-link btn-sm fw-bold text-dark p-0 ordenar-cortes" data-columna="0" aria-label="Ordenar por fecha">Fecha y hora ↕</button></th>
+                                <th class="text-end"><button type="button" class="btn btn-link btn-sm fw-bold text-dark p-0 ordenar-cortes" data-columna="1" aria-label="Ordenar por cantidad">Documentos ↕</button></th>
+                                <th class="text-end"><button type="button" class="btn btn-link btn-sm fw-bold text-dark p-0 ordenar-cortes" data-columna="2" aria-label="Ordenar por variación">Variación ↕</button></th>
+                                <th class="text-end"><button type="button" class="btn btn-link btn-sm fw-bold text-dark p-0 ordenar-cortes" data-columna="3" aria-label="Ordenar por destinatarios">Destinatarios ↕</button></th>
+                                <th><button type="button" class="btn btn-link btn-sm fw-bold text-dark p-0 ordenar-cortes" data-columna="4" aria-label="Ordenar por archivo">Archivo ↕</button></th>
+                                <th><button type="button" class="btn btn-link btn-sm fw-bold text-dark p-0 ordenar-cortes" data-columna="5" aria-label="Ordenar por período">Período ↕</button></th>
+                                <th>Ver</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for corte in analisis.cortes|reverse if corte.tipo == tipo %}
+                            <tr data-tipo="{{ corte.tipo }}" data-busqueda="{{ corte.id }} {{ corte.fecha_texto }} {{ corte.tipo }} {{ corte.archivo }} {{ corte.periodo }}">
+                                <td data-sort="{{ corte.fecha.isoformat() }}" class="text-nowrap">{{ corte.fecha_texto }}</td>
+                                <td data-sort="{{ corte.total }}" class="text-end fw-bold">{{ corte.total }}</td>
+                                <td data-sort="{{ corte.variacion if corte.variacion is not none else '' }}" class="text-end">
+                                    {% if corte.variacion is not none %}
+                                        <span class="{% if corte.variacion > 0 %}text-danger{% elif corte.variacion < 0 %}text-success{% else %}text-muted{% endif %}">
+                                            {{ '%+d'|format(corte.variacion) }}{% if corte.variacion_porcentaje is not none %} ({{ '%+.1f'|format(corte.variacion_porcentaje) }}%){% endif %}
+                                        </span>
+                                    {% else %}<span class="text-muted">Primer corte</span>{% endif %}
+                                </td>
+                                <td data-sort="{{ corte.trabajadores }}" class="text-end">{{ corte.trabajadores }}</td>
+                                <td data-sort="{{ corte.archivo|lower }}" class="small">{{ corte.archivo or '—' }}</td>
+                                <td data-sort="{{ corte.periodo }}">{{ corte.periodo }}</td>
+                                <td><a class="btn btn-sm btn-outline-primary" href="/sgd?tipo={{ corte.tipo }}&corte_id={{ corte.id }}" title="Abrir este corte"><i class="bi bi-box-arrow-up-right"></i></a></td>
+                            </tr>
+                            {% else %}
+                            <tr class="fila-sin-cortes"><td colspan="7" class="text-center text-muted py-3">No hay cortes de este tipo en el rango seleccionado.</td></tr>
+                            {% endfor %}
+                            <tr class="fila-sin-resultados d-none"><td colspan="7" class="text-center text-muted">No se encontraron cortes con esos criterios.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+            {% endfor %}
+        </div>
+    </div>
+</div>
+{% else %}
+<div class="alert alert-info shadow-sm">
+    <i class="bi bi-info-circle me-2"></i>No hay cortes guardados dentro del rango seleccionado. Amplía las fechas o sube un nuevo reporte desde la pestaña Monitor de cortes.
+</div>
+{% endif %}
+
+{% if analisis.filas %}
+<script>
+const cortesSgd = {{ analisis.cortes|tojson }};
+const contextoSgd = document.getElementById('graficoTendenciaSgd');
+if (contextoSgd && window.Chart) {
+    const etiquetasCortes = cortesSgd.map(corte => `${corte.fecha_texto} · ${corte.tipo === 'NO_LEIDOS' ? 'No leídos' : 'Recibidos'}`);
+    new Chart(contextoSgd, {
+        type: 'line',
+        data: {
+            labels: etiquetasCortes,
+            datasets: [
+                {
+                    label: 'Documentos no leídos',
+                    data: cortesSgd.map(corte => corte.tipo === 'NO_LEIDOS' ? corte.total : null),
+                    borderColor: '#dc3545',
+                    backgroundColor: 'rgba(220, 53, 69, 0.12)',
+                    pointBackgroundColor: '#dc3545',
+                    tension: 0.25,
+                    spanGaps: true
+                },
+                {
+                    label: 'Documentos recibidos',
+                    data: cortesSgd.map(corte => corte.tipo === 'RECIBIDOS' ? corte.total : null),
+                    borderColor: '#f0ad00',
+                    backgroundColor: 'rgba(240, 173, 0, 0.12)',
+                    pointBackgroundColor: '#f0ad00',
+                    tension: 0.25,
+                    spanGaps: true
+                }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: { mode: 'index', intersect: false },
+            plugins: {
+                legend: { position: 'bottom' },
+                tooltip: { callbacks: { label: item => `${item.dataset.label}: ${item.parsed.y ?? 'Sin corte'}` } }
+            },
+            scales: {
+                y: { beginAtZero: true, title: { display: true, text: 'Cantidad de documentos' }, ticks: { precision: 0 } },
+                x: { title: { display: true, text: 'Período' } }
+            }
+        }
+    });
+}
+
+const buscadorCortes = document.getElementById('buscarCorteSgd');
+const seccionesCortes = Array.from(document.querySelectorAll('.sgd-seccion-cortes'));
+function filtrarCortesSgd() {
+    const texto = buscadorCortes.value.trim().toLocaleLowerCase();
+    let totalVisibles = 0;
+    seccionesCortes.forEach(seccion => {
+        const filas = Array.from(seccion.querySelectorAll('tbody tr[data-tipo]'));
+        let visibles = 0;
+        filas.forEach(fila => {
+            const coincide = !texto || fila.dataset.busqueda.toLocaleLowerCase().includes(texto);
+            fila.classList.toggle('d-none', !coincide);
+            if (coincide) visibles++;
+        });
+        const sinCortes = seccion.querySelector('.fila-sin-cortes');
+        const sinResultados = seccion.querySelector('.fila-sin-resultados');
+        if (sinCortes) sinCortes.classList.toggle('d-none', filas.length > 0);
+        if (sinResultados) sinResultados.classList.toggle('d-none', filas.length === 0 || visibles > 0);
+        const tipo = seccion.dataset.tipoSeccion;
+        document.getElementById(`conteo${tipo}`).textContent = `${visibles} cortes`;
+        totalVisibles += visibles;
+    });
+    document.getElementById('sgdCortesConteo').textContent = `${totalVisibles} de {{ analisis.cortes_validos }} cortes`;
+}
+buscadorCortes.addEventListener('input', filtrarCortesSgd);
+filtrarCortesSgd();
+
+document.querySelectorAll('.ordenar-cortes').forEach(boton => {
+    boton.addEventListener('click', () => {
+        const tabla = boton.closest('table');
+        const cuerpo = tabla.querySelector('tbody');
+        const indice = Number(boton.dataset.columna);
+        const ascendente = boton.dataset.orden !== 'asc';
+        boton.dataset.orden = ascendente ? 'asc' : 'desc';
+        tabla.querySelectorAll('.ordenar-cortes').forEach(otro => {
+            if (otro !== boton) delete otro.dataset.orden;
+        });
+        boton.textContent = `${boton.textContent.replace(/[↕↑↓]$/, '').trim()} ${ascendente ? '↑' : '↓'}`;
+        const filas = Array.from(cuerpo.querySelectorAll('tr[data-tipo]'));
+        filas.sort((a, b) => {
+            const valorA = a.cells[indice].dataset.sort ?? a.cells[indice].innerText.trim();
+            const valorB = b.cells[indice].dataset.sort ?? b.cells[indice].innerText.trim();
+            const numeroA = Number(valorA);
+            const numeroB = Number(valorB);
+            const comparacion = valorA !== '' && valorB !== '' && Number.isFinite(numeroA) && Number.isFinite(numeroB)
+                ? numeroA - numeroB
+                : valorA.localeCompare(valorB, 'es', { numeric: true, sensitivity: 'base' });
+            return ascendente ? comparacion : -comparacion;
+        });
+        filas.forEach(fila => cuerpo.appendChild(fila));
+    });
+});
+</script>
+{% endif %}
+{% endblock %}

@@ -45,6 +45,10 @@ ACTAS_FOLDER = os.path.join(BASE_DIR, "actas_generadas")     # Actas de entrega/
 PLANTILLAS_FOLDER = os.path.join(BASE_DIR, "plantillas")     # Plantillas .docx base
 SGD_FOLDER = os.path.join(BASE_DIR, "uploads_sgd")           # Archivos Excel del SGD
 DOCUMENTOS_FOLDER = os.path.join(BASE_DIR, "uploads_documentos")  # PDFs de documentos registrados
+GRAPHRAG_SOURCE_DIR = os.environ.get(
+    "GRAPHRAG_SOURCE_DIR",
+    os.path.join(BASE_DIR, "uploads_documentos"),
+)
 CONTRATOS_FOLDER = os.path.join(UPLOAD_FOLDER, "contratos")  # Contratos OS/CAS de trabajadores
 BIBLIOTECA_FOLDER = os.path.join(UPLOAD_FOLDER, "biblioteca")  # Archivos de biblioteca PAE
 BACKUPS_FOLDER = os.path.join(BASE_DIR, "backups")           # Respaldos de la BD

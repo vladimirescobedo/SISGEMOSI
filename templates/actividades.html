@@ -387,7 +387,17 @@
                                             <li><form method="POST" action="/actividades/estado/{{ a.id }}/PENDIENTE" style="margin:0"><button type="submit" class="dropdown-item text-danger fw-bold"><i class="bi bi-exclamation-circle me-1"></i> PENDIENTE</button></form></li>
                                             <li><form method="POST" action="/actividades/estado/{{ a.id }}/EN PROGRESO" style="margin:0"><button type="submit" class="dropdown-item text-warning fw-bold"><i class="bi bi-clock-history me-1"></i> EN PROGRESO</button></form></li>
                                             <li><button type="button" class="dropdown-item text-success fw-bold btn-completar-actividad"
-                                                data-id="{{ a.id }}" data-titulo="{{ a.titulo }}"><i class="bi bi-check-circle me-1"></i> COMPLETADA</button></li>
+                                                data-id="{{ a.id }}" data-titulo="{{ a.titulo }}"
+                                                data-es-certificado="{{ '1' if a.es_solicitud_certificado_digital and not a.certificado_digital_registrado else '0' }}"
+                                                data-titular-tipo="{{ a.titular_tipo or '' }}"
+                                                data-titular-trabajador-id="{{ a.titular_trabajador_id or (a.trabajador_solicitante_id if not a.titular_tipo else '') or '' }}"
+                                                data-titular-dni="{{ a.titular_dni or '' }}"
+                                                data-titular-apellido-paterno="{{ a.titular_apellido_paterno or '' }}"
+                                                data-titular-apellido-materno="{{ a.titular_apellido_materno or '' }}"
+                                                data-titular-nombres="{{ a.titular_nombres or '' }}"
+                                                data-titular-cargo="{{ a.titular_cargo or '' }}"
+                                                data-titular-oficina="{{ a.titular_oficina or '' }}"
+                                                data-titular-correo="{{ a.titular_correo or '' }}"><i class="bi bi-check-circle me-1"></i> COMPLETADA</button></li>
                                         </ul>
                                     </div>
                                 </td>
@@ -461,6 +471,7 @@
     <div class="modal-dialog">
         <form action="/actividades/acciones-realizadas" method="POST" class="modal-content">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="registrar_certificado_digital" id="acciones_registrar_certificado" value="0">
             <div class="modal-header bg-success text-white">
                 <h5 class="modal-title fw-bold"><i class="bi bi-clipboard-check me-2"></i>ACCIONES REALIZADAS</h5>
                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
@@ -471,6 +482,84 @@
                 <div class="alert alert-light border fw-bold" id="acciones_actividad_titulo"></div>
                     <label for="acciones_solucion" class="form-label fw-bold"><i class="bi bi-check2-square me-1 text-success"></i>Detalle de las acciones realizadas *</label>
                 <textarea name="solucion_aplicada" id="acciones_solucion" class="form-control" rows="5" required placeholder="Describa la solución, configuración o atención realizada..."></textarea>
+                <div id="camposCertificadoDigital" class="border rounded p-3 mt-3" hidden>
+                    <h6 class="fw-bold text-primary"><i class="bi bi-key-fill me-1"></i>Registro automático en TOKENS DIGITALES</h6>
+                    <div class="mb-3">
+                        <label for="acciones_titular_tipo" class="form-label">¿El titular es personal de planta o un tercero? *</label>
+                        <select name="titular_tipo" id="acciones_titular_tipo" class="form-select">
+                            <option value="">Seleccione el tipo de titular</option>
+                            <option value="PERSONAL">Personal de planta</option>
+                            <option value="TERCERO">Tercero</option>
+                        </select>
+                    </div>
+                    <div class="mb-3" id="accionesSelectorPersonal" hidden>
+                        <label for="acciones_trabajador_id" class="form-label">Trabajador titular *</label>
+                        <select name="titular_trabajador_id" id="acciones_trabajador_id" class="form-select">
+                            <option value="">Seleccione del padrón de personal</option>
+                            {% for tr in trabajadores %}
+                            <option value="{{ tr.id }}">{{ tr.nombre_completo }} — {{ tr.cargo or 'Sin cargo' }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div id="accionesDatosTercero" hidden>
+                        <div class="mb-3">
+                            <label for="acciones_titular_dni" class="form-label">DNI / documento del tercero *</label>
+                            <input name="titular_dni" id="acciones_titular_dni" class="form-control" inputmode="numeric" pattern="[0-9]{1,30}" maxlength="30">
+                        </div>
+                        <div class="row g-3">
+                            <div class="col-md-6">
+                                <label for="acciones_titular_apellido_paterno" class="form-label">Apellido paterno *</label>
+                                <input name="titular_apellido_paterno" id="acciones_titular_apellido_paterno" class="form-control" maxlength="100">
+                            </div>
+                            <div class="col-md-6">
+                                <label for="acciones_titular_apellido_materno" class="form-label">Apellido materno *</label>
+                                <input name="titular_apellido_materno" id="acciones_titular_apellido_materno" class="form-control" maxlength="100">
+                            </div>
+                            <div class="col-md-6">
+                                <label for="acciones_titular_nombres" class="form-label">Nombres *</label>
+                                <input name="titular_nombres" id="acciones_titular_nombres" class="form-control" maxlength="120">
+                            </div>
+                            <div class="col-md-6">
+                                <label for="acciones_titular_cargo" class="form-label">Cargo / entidad</label>
+                                <input name="titular_cargo" id="acciones_titular_cargo" class="form-control" maxlength="150">
+                            </div>
+                            <div class="col-md-6">
+                                <label for="acciones_titular_oficina" class="form-label">Oficina / entidad</label>
+                                <input name="titular_oficina" id="acciones_titular_oficina" class="form-control" maxlength="150">
+                            </div>
+                            <div class="col-md-6">
+                                <label for="acciones_titular_correo" class="form-label">Correo</label>
+                                <input name="titular_correo" id="acciones_titular_correo" class="form-control" type="email" maxlength="254">
+                            </div>
+                        </div>
+                    </div>
+                    <div class="mb-3">
+                        <label for="acciones_tipo_certificado" class="form-label">Tipo de certificado *</label>
+                        <select name="tipo_certificado" id="acciones_tipo_certificado" class="form-select">
+                            <option value="TOKEN">Token digital</option>
+                            <option value="PARA PC">Certificado instalado en PC</option>
+                        </select>
+                    </div>
+                    <div class="mb-3" id="campoNumeroSerie">
+                        <label for="acciones_numero_serie" class="form-label">Número de serie del token *</label>
+                        <input type="text" name="numero_serie" id="acciones_numero_serie" class="form-control" maxlength="150">
+                    </div>
+                    <div class="mb-3" id="campoNombreHost" hidden>
+                        <label for="acciones_nombre_host" class="form-label">Nombre del host de la PC *</label>
+                        <input type="text" name="nombre_host" id="acciones_nombre_host" class="form-control" maxlength="255" disabled>
+                    </div>
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label for="acciones_fecha_inicio" class="form-label">Fecha de inicio *</label>
+                            <input type="date" name="fecha_inicio" id="acciones_fecha_inicio" class="form-control" value="{{ hoy }}">
+                        </div>
+                        <div class="col-md-6">
+                            <label for="acciones_fecha_caducidad" class="form-label">Fecha de caducidad *</label>
+                            <input type="date" name="fecha_caducidad" id="acciones_fecha_caducidad" class="form-control" value="{{ fecha_caducidad_sugerida }}">
+                        </div>
+                    </div>
+                    <small class="text-muted d-block mt-2">Se sugiere un año de vigencia; ajuste las fechas según el certificado emitido.</small>
+                </div>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
@@ -523,12 +612,67 @@
                         </optgroup>
                         <optgroup label="Trabajadores Registrados">
                             {% for tr in trabajadores %}
-                            <option value="{{ tr.nombre_completo }} ({{ tr.cargo }})">{{ tr.nombre_completo }} - {{ tr.cargo }} (DNI: {{ tr.dni }})</option>
+                            <option value="{{ tr.nombre_completo }} ({{ tr.cargo }})" data-trabajador-id="{{ tr.id }}">{{ tr.nombre_completo }} - {{ tr.cargo }} (DNI: {{ tr.dni }})</option>
                             {% endfor %}
                         </optgroup>
                     </select>
 
                     <input type="text" name="area_solicitante" id="txt_area_solicitante" class="form-control" required placeholder="Escriba o seleccione el área / persona solicitante">
+                    <input type="hidden" name="trabajador_solicitante_id" id="trabajador_solicitante_id">
+                    <small class="text-muted">Para solicitudes de token o certificado digital, indique si el titular es personal de planta o tercero.</small>
+                </div>
+
+                <div class="col-12 border rounded p-3" id="titularSolicitudCertificado" hidden>
+                    <h6 class="fw-bold text-primary"><i class="bi bi-person-vcard me-1"></i>Titular del token o certificado</h6>
+                    <div class="mb-3">
+                        <label for="nueva_titular_tipo" class="form-label">¿El titular es personal de planta o un tercero? *</label>
+                        <select name="titular_tipo" id="nueva_titular_tipo" class="form-select" disabled>
+                            <option value="">Seleccione el tipo de titular</option>
+                            <option value="PERSONAL">Personal de planta</option>
+                            <option value="TERCERO">Tercero</option>
+                        </select>
+                    </div>
+                    <div class="mb-3" id="nuevaSelectorPersonal" hidden>
+                        <label for="nueva_titular_trabajador_id" class="form-label">Seleccionar trabajador del padrón *</label>
+                        <select name="titular_trabajador_id" id="nueva_titular_trabajador_id" class="form-select" disabled>
+                            <option value="">Seleccione al titular</option>
+                            {% for tr in trabajadores %}
+                            <option value="{{ tr.id }}">{{ tr.nombre_completo }} — {{ tr.cargo or 'Sin cargo' }} (DNI: {{ tr.dni }})</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div id="nuevaDatosTercero" hidden>
+                        <div class="row g-3">
+                            <div class="col-md-4">
+                                <label for="nueva_titular_dni" class="form-label">DNI / documento *</label>
+                                <input name="titular_dni" id="nueva_titular_dni" class="form-control" inputmode="numeric" pattern="[0-9]{1,30}" maxlength="30" disabled>
+                            </div>
+                            <div class="col-md-4">
+                                <label for="nueva_titular_apellido_paterno" class="form-label">Apellido paterno *</label>
+                                <input name="titular_apellido_paterno" id="nueva_titular_apellido_paterno" class="form-control" maxlength="100" disabled>
+                            </div>
+                            <div class="col-md-4">
+                                <label for="nueva_titular_apellido_materno" class="form-label">Apellido materno *</label>
+                                <input name="titular_apellido_materno" id="nueva_titular_apellido_materno" class="form-control" maxlength="100" disabled>
+                            </div>
+                            <div class="col-md-6">
+                                <label for="nueva_titular_nombres" class="form-label">Nombres *</label>
+                                <input name="titular_nombres" id="nueva_titular_nombres" class="form-control" maxlength="120" disabled>
+                            </div>
+                            <div class="col-md-6">
+                                <label for="nueva_titular_cargo" class="form-label">Cargo / entidad</label>
+                                <input name="titular_cargo" id="nueva_titular_cargo" class="form-control" maxlength="150" disabled>
+                            </div>
+                            <div class="col-md-6">
+                                <label for="nueva_titular_oficina" class="form-label">Oficina / entidad</label>
+                                <input name="titular_oficina" id="nueva_titular_oficina" class="form-control" maxlength="150" disabled>
+                            </div>
+                            <div class="col-md-6">
+                                <label for="nueva_titular_correo" class="form-label">Correo</label>
+                                <input name="titular_correo" id="nueva_titular_correo" class="form-control" type="email" maxlength="254" disabled>
+                            </div>
+                        </div>
+                    </div>
                 </div>
 
                 <div class="col-md-3">
@@ -769,16 +913,54 @@ document.addEventListener('click', function(e) {
         new bootstrap.Modal(document.getElementById('modalEditarActividad')).show();
     }
 
-    let completarBtn = e.target.closest('.btn-completar-actividad, .btn-acciones-realizadas');
-    if (completarBtn) {
-        abrirModalAccionesRealizadas(completarBtn);
+    let completarBtn = e.target.closest('.btn-completar-actividad');
+    let accionesBtn = e.target.closest('.btn-acciones-realizadas');
+    if (completarBtn || accionesBtn) {
+        abrirModalAccionesRealizadas(completarBtn || accionesBtn, Boolean(completarBtn));
     }
 });
 
-function abrirModalAccionesRealizadas(btn) {
+function abrirModalAccionesRealizadas(btn, completarTarea) {
     document.getElementById('acciones_actividad_id').value = btn.getAttribute('data-id') || '';
     document.getElementById('acciones_actividad_titulo').innerText = btn.getAttribute('data-titulo') || '';
     document.getElementById('acciones_solucion').value = btn.getAttribute('data-solucion') || '';
+    const registrarCertificado = completarTarea && btn.dataset.esCertificado === '1';
+    document.getElementById('acciones_registrar_certificado').value = registrarCertificado ? '1' : '0';
+    const camposCertificado = document.getElementById('camposCertificadoDigital');
+    camposCertificado.hidden = !registrarCertificado;
+    const tipoTitular = document.getElementById('acciones_titular_tipo');
+    tipoTitular.value = registrarCertificado
+        ? (btn.dataset.titularTipo || (btn.dataset.titularTrabajadorId ? 'PERSONAL' : ''))
+        : '';
+    tipoTitular.required = registrarCertificado;
+    tipoTitular.disabled = !registrarCertificado;
+    const titularPersonal = document.getElementById('acciones_trabajador_id');
+    titularPersonal.value = registrarCertificado ? (btn.dataset.titularTrabajadorId || '') : '';
+    const camposTercero = {
+        titular_dni: 'titularDni',
+        titular_apellido_paterno: 'titularApellidoPaterno',
+        titular_apellido_materno: 'titularApellidoMaterno',
+        titular_nombres: 'titularNombres',
+        titular_cargo: 'titularCargo',
+        titular_oficina: 'titularOficina',
+        titular_correo: 'titularCorreo'
+    };
+    Object.keys(camposTercero).forEach(function (name) {
+        const campo = document.getElementById('acciones_' + name);
+        campo.value = registrarCertificado ? (btn.dataset[camposTercero[name]] || '') : '';
+    });
+    const tipo = document.getElementById('acciones_tipo_certificado');
+    tipo.disabled = !registrarCertificado;
+    tipo.required = registrarCertificado;
+    document.getElementById('acciones_fecha_inicio').disabled = !registrarCertificado;
+    document.getElementById('acciones_fecha_inicio').required = registrarCertificado;
+    document.getElementById('acciones_fecha_caducidad').disabled = !registrarCertificado;
+    document.getElementById('acciones_fecha_caducidad').required = registrarCertificado;
+    document.getElementById('acciones_fecha_inicio').value = '{{ hoy }}';
+    document.getElementById('acciones_fecha_caducidad').value = '{{ fecha_caducidad_sugerida }}';
+    fechaCaducidadSugerida = '{{ fecha_caducidad_sugerida }}';
+    actualizarCamposTitularCertificado();
+    actualizarCamposCertificadoDigital();
     new bootstrap.Modal(document.getElementById('modalAccionesRealizadas')).show();
 }
 
@@ -788,6 +970,86 @@ function seleccionarSolicitante(selectEl) {
     if (valor) {
         document.getElementById('txt_area_solicitante').value = valor;
     }
+    document.getElementById('trabajador_solicitante_id').value =
+        selectEl.selectedOptions[0]?.dataset.trabajadorId || '';
+}
+
+const nuevaCategoria = document.querySelector('#modalNuevaActividad [name="categoria"]');
+const panelTitularSolicitud = document.getElementById('titularSolicitudCertificado');
+const nuevaTipoTitular = document.getElementById('nueva_titular_tipo');
+nuevaCategoria.addEventListener('change', actualizarTitularSolicitud);
+nuevaTipoTitular.addEventListener('change', actualizarTitularSolicitud);
+
+function actualizarTitularSolicitud() {
+    const requiereTitular = nuevaCategoria.value === 'TOKENS';
+    panelTitularSolicitud.hidden = !requiereTitular;
+    nuevaTipoTitular.disabled = !requiereTitular;
+    nuevaTipoTitular.required = requiereTitular;
+    const tipo = nuevaTipoTitular.value;
+    const esPersonal = requiereTitular && tipo === 'PERSONAL';
+    const esTercero = requiereTitular && tipo === 'TERCERO';
+    const selectorPersonal = document.getElementById('nuevaSelectorPersonal');
+    selectorPersonal.hidden = !esPersonal;
+    const trabajador = document.getElementById('nueva_titular_trabajador_id');
+    trabajador.disabled = !esPersonal;
+    trabajador.required = esPersonal;
+    const datosTercero = document.getElementById('nuevaDatosTercero');
+    datosTercero.hidden = !esTercero;
+    datosTercero.querySelectorAll('input').forEach(function (campo) {
+        campo.disabled = !esTercero;
+        campo.required = esTercero && ['titular_dni', 'titular_apellido_paterno', 'titular_apellido_materno', 'titular_nombres'].includes(campo.name);
+    });
+}
+
+actualizarTitularSolicitud();
+
+document.getElementById('txt_area_solicitante').addEventListener('input', function () {
+    document.getElementById('trabajador_solicitante_id').value = '';
+});
+
+document.getElementById('acciones_tipo_certificado').addEventListener('change', actualizarCamposCertificadoDigital);
+document.getElementById('acciones_titular_tipo').addEventListener('change', actualizarCamposTitularCertificado);
+
+function actualizarCamposTitularCertificado() {
+    const seRegistra = document.getElementById('acciones_registrar_certificado').value === '1';
+    const titularTipo = document.getElementById('acciones_titular_tipo').value;
+    const esPersonal = seRegistra && titularTipo === 'PERSONAL';
+    const esTercero = seRegistra && titularTipo === 'TERCERO';
+    document.getElementById('accionesSelectorPersonal').hidden = !esPersonal;
+    document.getElementById('accionesDatosTercero').hidden = !esTercero;
+    const personal = document.getElementById('acciones_trabajador_id');
+    personal.disabled = !esPersonal;
+    personal.required = esPersonal;
+    const camposTercero = document.querySelectorAll('#accionesDatosTercero input');
+    camposTercero.forEach(function (campo) {
+        campo.disabled = !esTercero;
+        campo.required = esTercero && ['titular_dni', 'titular_apellido_paterno', 'titular_apellido_materno', 'titular_nombres'].includes(campo.name);
+    });
+}
+
+const fechaInicioCertificado = document.getElementById('acciones_fecha_inicio');
+const fechaCaducidadCertificado = document.getElementById('acciones_fecha_caducidad');
+let fechaCaducidadSugerida = fechaCaducidadCertificado.value;
+fechaInicioCertificado.addEventListener('change', function () {
+    if (!fechaInicioCertificado.value || fechaCaducidadCertificado.value !== fechaCaducidadSugerida) return;
+    const [anio, mes, dia] = fechaInicioCertificado.value.split('-').map(Number);
+    const siguienteAnio = anio + 1;
+    const ultimoDia = new Date(Date.UTC(siguienteAnio, mes, 0)).getUTCDate();
+    const dosDigitos = numero => String(numero).padStart(2, '0');
+    fechaCaducidadSugerida = `${siguienteAnio}-${dosDigitos(mes)}-${dosDigitos(Math.min(dia, ultimoDia))}`;
+    fechaCaducidadCertificado.value = fechaCaducidadSugerida;
+});
+
+function actualizarCamposCertificadoDigital() {
+    const esToken = document.getElementById('acciones_tipo_certificado').value === 'TOKEN';
+    const serie = document.getElementById('acciones_numero_serie');
+    const host = document.getElementById('acciones_nombre_host');
+    document.getElementById('campoNumeroSerie').hidden = !esToken;
+    document.getElementById('campoNombreHost').hidden = esToken;
+    serie.required = esToken && !document.getElementById('camposCertificadoDigital').hidden;
+    serie.disabled = !esToken || document.getElementById('camposCertificadoDigital').hidden;
+    host.required = !esToken && !document.getElementById('camposCertificadoDigital').hidden;
+    host.disabled = esToken || document.getElementById('camposCertificadoDigital').hidden;
 }
 
 // Configuración de horas actuales y proyectada (+1 hora)

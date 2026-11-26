@@ -121,6 +121,23 @@
         </a>
     </div>{% endif %}
 
+    {% if usuario_tiene_permiso('bienes_patrimoniales', 'ver') %}<div class="col-xl-2 col-lg-4 col-md-6">
+        <a href="/bienes-patrimoniales" class="card card-modulo modulo-warning h-100 border-0 shadow text-center p-3 bg-white text-dark">
+            <div class="card-body d-flex flex-column justify-content-between">
+                <div>
+                    <div class="icono-modulo bg-warning bg-opacity-10 text-warning">
+                        <i class="bi bi-geo-alt-fill"></i>
+                    </div>
+                    <h5 class="fw-bold text-dark mb-2">BIENES PATRIMONIALES CAD</h5>
+                    <p class="text-muted small">Ubicación gráfica de bienes y ambientes en los pisos operativos de la UT Apurímac.</p>
+                </div>
+                <div class="btn-ingresar-modulo btn-sm mt-3 fw-bold py-2 shadow-sm">
+                    Ingresar <i class="bi bi-arrow-right-circle ms-1"></i>
+                </div>
+            </div>
+        </a>
+    </div>{% endif %}
+
     <!-- 2. SISTEMA DE REGISTRO DEL PERSONAL -->
     {% if usuario_tiene_permiso('personal', 'ver') %}<div class="col-xl-2 col-lg-4 col-md-6">
         <a href="/trabajadores" class="card card-modulo modulo-info h-100 border-0 shadow text-center p-3 bg-white text-dark">
@@ -258,7 +275,32 @@
         </a>
     </div>{% endif %}
 
-    <!-- 6. BIBLIOTECA VIRTUAL PAE -->
+    <!-- 6. ANALISTA DE CONEXIONES DOCUMENTALES -->
+    {% if usuario_tiene_permiso('documentaria', 'ver') %}<div class="col-xl-2 col-lg-4 col-md-6">
+        <a href="/analista-documental" class="card card-modulo modulo-success h-100 border-0 shadow text-center p-3 bg-white text-dark">
+            <div class="card-body d-flex flex-column justify-content-between">
+                <div>
+                    <div class="icono-modulo bg-success bg-opacity-10 text-success">
+                        <i class="bi bi-diagram-3-fill"></i>
+                    </div>
+                    <h5 class="fw-bold text-success mb-2">ANALISTA DOCUMENTAL</h5>
+                    <p class="text-muted small">
+                        Conecta documentos del SGD con GraphRAG local, muestra relaciones con sus evidencias y propone tareas de seguimiento.
+                    </p>
+                </div>
+                <div class="mt-3 pt-2 border-top">
+                    <span class="badge bg-success bg-opacity-10 text-success border border-success py-2 px-3">
+                        <i class="bi bi-shield-lock-fill me-1"></i> Análisis local
+                    </span>
+                </div>
+                <div class="btn-ingresar-modulo btn-sm mt-3 fw-bold py-2 shadow-sm">
+                    Ingresar <i class="bi bi-arrow-right-circle ms-1"></i>
+                </div>
+            </div>
+        </a>
+    </div>{% endif %}
+
+    <!-- 7. BIBLIOTECA VIRTUAL PAE -->
     {% if usuario_tiene_permiso('biblioteca', 'ver') %}<div class="col-xl-2 col-lg-4 col-md-6">
         <a href="/biblioteca" class="card card-modulo modulo-warning h-100 border-0 shadow text-center p-3 bg-white text-dark">
             <div class="card-body d-flex flex-column justify-content-between">
