@@ -139,7 +139,7 @@
                     <select name="trabajador_id" id="nuevo_trabajador_id" class="form-select" required onchange="actualizarCredencialesTrabajador(this)">
                         <option value="">-- Seleccione un trabajador activo --</option>
                         {% for trabajador in trabajadores_activos %}
-                        <option value="{{ trabajador.id }}" data-nombres="{{ trabajador.nombres }}" data-paterno="{{ trabajador.apellido_paterno }}" data-materno="{{ trabajador.apellido_materno }}">{{ trabajador.apellido_paterno }} {{ trabajador.apellido_materno }}, {{ trabajador.nombres }}</option>
+                        <option value="{{ trabajador.id }}" data-nombres="{{ trabajador.nombres }}" data-paterno="{{ trabajador.apellido_paterno }}" data-materno="{{ trabajador.apellido_materno }}">{{ trabajador.nombres }} {{ trabajador.apellido_paterno }} {{ trabajador.apellido_materno }}</option>
                         {% endfor %}
                     </select>
                 </div>
@@ -243,11 +243,11 @@
 var ordenUsuarios = {};
 
 function filtrarTablaUsuarios() {
-    let txt = document.getElementById('buscadorUsuarios').value.toLowerCase().trim();
+    let txt = normalizarTextoBusqueda(document.getElementById('buscadorUsuarios').value).trim();
     let filas = document.querySelectorAll('#tbodyUsuarios tr');
 
     filas.forEach(f => {
-        let textoTotal = f.innerText.toLowerCase();
+        let textoTotal = normalizarTextoBusqueda(f.innerText);
         f.style.display = (txt === '' || textoTotal.includes(txt)) ? '' : 'none';
     });
 }

@@ -153,11 +153,11 @@ def importar_equipos_excel(ruta_excel, categoria_forzada=None):
             if existe:
                 cursor.execute("""
                     UPDATE equipos 
-                    SET codigo_margesi = ?, codigo_interno = ?, categoria = ?, tipo_equipo = ?, descripcion = ?, 
+                        SET codigo_margesi = ?, codigo_interno = ?, categoria = ?, descripcion = ?, 
                         marca = ?, modelo = ?, serie_medidas = ?, numero_serie = ?,
                         estado_conservacion = ?, color = ?, sede = ?, valor_inicial = ?, valor_neto = ?, observaciones = ?
                     WHERE id = ?
-                """, (codigo_margesi, codigo_margesi, cat, descripcion, descripcion, 
+                    """, (codigo_margesi, codigo_margesi, cat, descripcion,
                       marca, modelo, serie_medidas, serie_medidas,
                       estado_conservacion, color, sede, valor_inicial, valor_neto, observaciones, existe[0]))
             else:

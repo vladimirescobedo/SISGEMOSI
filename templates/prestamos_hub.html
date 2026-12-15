@@ -16,12 +16,17 @@
             <p class="text-muted mb-0">Seleccione la categoría de bienes para gestionar salidas, retornos y actas de entrega.</p>
         </div>
         <div class="col-lg-6 text-lg-end mt-3 mt-lg-0">
-            <form action="/importar-equipos-excel" method="POST" enctype="multipart/form-data" class="d-inline-flex gap-2">
-                <input type="file" name="archivo_equipos" class="form-control" accept=".xlsx, .xls" required title="Seleccionar Excel Margesí de Bienes">
-                <button type="submit" class="btn btn-success text-nowrap fw-bold px-3" data-bs-toggle="tooltip" title="Importar inventario desde archivo Excel Margesí">
-                    <i class="bi bi-file-earmark-excel-fill me-1"></i> Cargar Excel Margesí
+            <div class="d-inline-flex flex-wrap gap-2 justify-content-lg-end align-items-center">
+                <button type="button" class="btn btn-outline-primary fw-bold px-3" data-bs-toggle="modal" data-bs-target="#modalReporteBienesTrabajador">
+                    <i class="bi bi-person-lines-fill me-1"></i> Bienes por Trabajador
                 </button>
-            </form>
+                <form action="/importar-equipos-excel" method="POST" enctype="multipart/form-data" class="d-inline-flex gap-2">
+                    <input type="file" name="archivo_equipos" class="form-control" accept=".xlsx, .xls" required title="Seleccionar Excel Margesí de Bienes">
+                    <button type="submit" class="btn btn-success text-nowrap fw-bold px-3" data-bs-toggle="tooltip" title="Importar inventario desde archivo Excel Margesí">
+                        <i class="bi bi-file-earmark-excel-fill me-1"></i> Cargar Excel Margesí
+                    </button>
+                </form>
+            </div>
         </div>
     </div>
 </div>
@@ -118,4 +123,5 @@
     </div>
 
 </div>
+{% include "partials/modal_reporte_bienes_trabajador.html" %}
 {% endblock %}

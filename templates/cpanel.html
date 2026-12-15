@@ -1,0 +1,534 @@
+{% extends "base.html" %}
+{% block content %}
+
+<style>
+    .cpanel-mod-row {
+        transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+        border-radius: 14px;
+        background: var(--bs-body-bg);
+    }
+    .cpanel-mod-row.dragging {
+        opacity: 0.45;
+    }
+    .cpanel-mod-row.drag-over {
+        border: 2px dashed #0d6efd !important;
+        transform: scale(1.01);
+    }
+    .cpanel-drag-handle {
+        cursor: grab;
+    }
+    .cpanel-drag-handle:active {
+        cursor: grabbing;
+    }
+    .cpanel-icon-btn {
+        width: 44px;
+        height: 44px;
+        border-radius: 12px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 1.35rem;
+    }
+    .cpanel-color-chip {
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        border: 2px solid #fff;
+        box-shadow: 0 0 0 1px rgba(0,0,0,0.2);
+        cursor: pointer;
+        padding: 0;
+    }
+    .icon-picker-tile {
+        cursor: pointer;
+        border-radius: 12px;
+        transition: background-color 0.15s ease, transform 0.12s ease;
+    }
+    .icon-picker-tile:hover {
+        background-color: rgba(13, 110, 253, 0.12);
+        transform: translateY(-2px);
+    }
+</style>
+
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h3 class="fw-bold mb-1">
+            <i class="bi bi-sliders2 text-primary me-2"></i>CPanel de Personalización Total
+        </h3>
+        <p class="text-muted mb-0">
+            Configura a placer la ubicación, anclaje al principio, colores, etiquetas, íconos, fondo y modo de visualización del sistema.
+        </p>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        <a href="/" class="btn btn-outline-secondary fw-bold">
+            <i class="bi bi-house-door-fill me-1"></i> Volver al Inicio
+        </a>
+        <button type="button" class="btn btn-outline-danger fw-bold" onclick="restaurarCpanel('USER')">
+            <i class="bi bi-arrow-counterclockwise me-1"></i> Restaurar Defecto
+        </button>
+        {% if session.get('rol') == 'ADMIN' %}
+        <button type="button" class="btn btn-warning text-dark fw-bold" onclick="guardarCpanel('GLOBAL')">
+            <i class="bi bi-globe-americas me-1"></i> Aplicar para Todos (Global)
+        </button>
+        {% endif %}
+        <button type="button" class="btn btn-success fw-bold px-4" onclick="guardarCpanel('USER')">
+            <i class="bi bi-save-fill me-1"></i> Guardar Mi Diseño
+        </button>
+    </div>
+</div>
+
+<!-- Pestañas del CPanel -->
+<ul class="nav nav-tabs mb-4" id="cpanelTabs" role="tablist">
+    <li class="nav-item" role="presentation">
+        <button class="nav-link active fw-bold" id="tab-modulos-btn" data-bs-toggle="tab" data-bs-target="#tabModulos" type="button" role="tab">
+            <i class="bi bi-grid-fill me-1"></i> Módulos (Orden, Anclaje, Color, Etiquetas e Íconos)
+        </button>
+    </li>
+    <li class="nav-item" role="presentation">
+        <button class="nav-link fw-bold" id="tab-apariencia-btn" data-bs-toggle="tab" data-bs-target="#tabApariencia" type="button" role="tab">
+            <i class="bi bi-palette-fill me-1"></i> Apariencia, Barra Superior, Fondo y Vista de Iconos
+        </button>
+    </li>
+</ul>
+
+<div class="tab-content">
+    <!-- PESTAÑA 1: MÓDULOS -->
+    <div class="tab-pane fade show active" id="tabModulos" role="tabpanel">
+        <div class="alert alert-info d-flex align-items-center gap-2 py-2 small shadow-sm">
+            <i class="bi bi-info-circle-fill fs-5"></i>
+            <div>
+                <strong>Tip:</strong> Arrastra cualquier módulo desde el ícono <i class="bi bi-grip-vertical"></i> para cambiar su ubicación (como iconos), o pulsa <i class="bi bi-pin-angle-fill text-warning"></i> <strong>Anclar</strong> para fijarlo siempre al principio.
+            </div>
+        </div>
+
+        <div id="listaModulosCpanel" class="d-flex flex-column gap-3">
+            {% for mod in modulos_cpanel %}
+            <div class="cpanel-mod-row border shadow-sm p-3" draggable="true" data-mod-id="{{ mod.id }}">
+                <div class="row g-3 align-items-center">
+                    <!-- Drag + Orden + Pin + Icono -->
+                    <div class="col-lg-3 d-flex align-items-center gap-2">
+                        <span class="cpanel-drag-handle text-muted fs-4 px-1" title="Arrastrar para reordenar">
+                            <i class="bi bi-grip-vertical"></i>
+                        </span>
+                        <div class="btn-group-vertical btn-group-sm">
+                            <button type="button" class="btn btn-outline-secondary py-0 px-1" onclick="moverFilaCpanel(this, -1)" title="Subir">
+                                <i class="bi bi-chevron-up"></i>
+                            </button>
+                            <button type="button" class="btn btn-outline-secondary py-0 px-1" onclick="moverFilaCpanel(this, 1)" title="Bajar">
+                                <i class="bi bi-chevron-down"></i>
+                            </button>
+                        </div>
+
+                        <button type="button"
+                                class="btn cpanel-icon-btn border shadow-sm cp-icon-preview"
+                                style="background-color: {{ mod.color }}22; color: {{ mod.color }}; border-color: {{ mod.color }} !important;"
+                                onclick="abrirSelectorIcono(this)"
+                                title="Clic para cambiar ícono">
+                            <i class="bi {{ mod.icono }}"></i>
+                        </button>
+                        <input type="hidden" class="cp-icono" value="{{ mod.icono }}">
+
+                        <div class="flex-grow-1 min-w-0">
+                            <div class="small text-muted fw-semibold">ID: {{ mod.id }}</div>
+                            <button type="button"
+                                    class="btn btn-sm mt-1 cp-btn-anclar {% if mod.anclado %}btn-warning text-dark fw-bold{% else %}btn-outline-secondary{% endif %}"
+                                    data-anclado="{{ '1' if mod.anclado else '0' }}"
+                                    onclick="toggleAnclarFila(this)">
+                                <i class="bi bi-pin-angle-fill me-1"></i>
+                                <span>{{ 'Anclado al inicio' if mod.anclado else 'Anclar al inicio' }}</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Etiquetas y Descripción -->
+                    <div class="col-lg-5">
+                        <div class="row g-2">
+                            <div class="col-sm-6">
+                                <label class="form-label small fw-bold mb-1">Etiqueta Barra Superior</label>
+                                <input type="text" class="form-control form-control-sm cp-etiqueta-nav" value="{{ mod.etiqueta_nav }}" maxlength="60">
+                            </div>
+                            <div class="col-sm-6">
+                                <label class="form-label small fw-bold mb-1">Título en Menú Principal</label>
+                                <input type="text" class="form-control form-control-sm cp-titulo-inicio" value="{{ mod.titulo_inicio }}" maxlength="80">
+                            </div>
+                            <div class="col-12">
+                                <label class="form-label small fw-bold mb-1">Descripción de Tarjeta</label>
+                                <input type="text" class="form-control form-control-sm cp-descripcion" value="{{ mod.descripcion }}" maxlength="220">
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Color + Visibilidad -->
+                    <div class="col-lg-4">
+                        <div class="row g-2 align-items-center">
+                            <div class="col-sm-6">
+                                <label class="form-label small fw-bold mb-1">Color del Módulo</label>
+                                <div class="d-flex align-items-center gap-2">
+                                    <input type="color" class="form-control form-control-color cp-color" value="{{ mod.color }}" oninput="actualizarColorFila(this)">
+                                    <div class="d-flex flex-wrap gap-1">
+                                        {% for preset in ['#0d6efd', '#198754', '#d99b00', '#dc3545', '#087f9b', '#6f42c1'] %}
+                                        <button type="button" class="cpanel-color-chip" style="background:{{ preset }};" onclick="seleccionarPresetColor(this, '{{ preset }}')" title="{{ preset }}"></button>
+                                        {% endfor %}
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="col-sm-6">
+                                <div class="form-check form-switch mb-2">
+                                    <input class="form-check-input cp-visible-inicio" type="checkbox" id="visIni_{{ mod.id }}" {% if mod.visible_inicio %}checked{% endif %}>
+                                    <label class="form-check-label small fw-semibold" for="visIni_{{ mod.id }}">Mostrar en Inicio</label>
+                                </div>
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input cp-visible-nav" type="checkbox" id="visNav_{{ mod.id }}" {% if mod.visible_nav %}checked{% endif %}>
+                                    <label class="form-check-label small fw-semibold" for="visNav_{{ mod.id }}">Mostrar en Barra</label>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+
+    <!-- PESTAÑA 2: APARIENCIA GENERAL -->
+    <div class="tab-pane fade" id="tabApariencia" role="tabpanel">
+        {% set ap = cpanel_actual.apariencia %}
+        <div class="row g-4">
+            <div class="col-lg-6">
+                <div class="card border-0 shadow-sm h-100">
+                    <div class="card-header bg-primary text-white fw-bold">
+                        <i class="bi bi-building-gear me-2"></i>Identidad y Textos del Sistema
+                    </div>
+                    <div class="card-body">
+                        <div class="mb-3">
+                            <label class="form-label fw-bold small">Nombre del Sistema (Barra y Pestaña)</label>
+                            <input type="text" id="apNombreSistema" class="form-control" value="{{ ap.nombre_sistema }}" maxlength="80">
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label fw-bold small">Título Principal del Banner</label>
+                            <input type="text" id="apTituloBanner" class="form-control" value="{{ ap.titulo_banner }}" maxlength="180">
+                        </div>
+                        <div class="row g-2 mb-3">
+                            <div class="col-sm-7">
+                                <label class="form-label fw-bold small">Etiqueta Institucional 1</label>
+                                <input type="text" id="apBadge1" class="form-control" value="{{ ap.badge_1 }}" maxlength="100">
+                            </div>
+                            <div class="col-sm-5">
+                                <label class="form-label fw-bold small">Etiqueta Institucional 2</label>
+                                <input type="text" id="apBadge2" class="form-control" value="{{ ap.badge_2 }}" maxlength="60">
+                            </div>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label fw-bold small">Subtítulo / Descripción del Portal</label>
+                            <textarea id="apSubtituloBanner" class="form-control" rows="2" maxlength="260">{{ ap.subtitulo_banner }}</textarea>
+                        </div>
+                        <div class="form-check form-switch">
+                            <input class="form-check-input" type="checkbox" id="apMostrarBanner" {% if ap.mostrar_banner %}checked{% endif %}>
+                            <label class="form-check-label fw-semibold" for="apMostrarBanner">Mostrar Banner Institucional en el Menú Principal</label>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="col-lg-6">
+                <div class="card border-0 shadow-sm h-100">
+                    <div class="card-header bg-dark text-white fw-bold">
+                        <i class="bi bi-palette2 me-2"></i>Colores, Fondo y Modo de Vista de Iconos
+                    </div>
+                    <div class="card-body">
+                        <div class="row g-3 mb-3">
+                            <div class="col-4">
+                                <label class="form-label fw-bold small">Barra Color 1</label>
+                                <input type="color" id="apNavbarColor" class="form-control form-control-color w-100" value="{{ ap.navbar_color }}">
+                            </div>
+                            <div class="col-4">
+                                <label class="form-label fw-bold small">Barra Color 2</label>
+                                <input type="color" id="apNavbarColor2" class="form-control form-control-color w-100" value="{{ ap.navbar_color_2 }}">
+                            </div>
+                            <div class="col-4">
+                                <label class="form-label fw-bold small">Color de Acento</label>
+                                <input type="color" id="apAccentColor" class="form-control form-control-color w-100" value="{{ ap.accent_color }}">
+                            </div>
+                        </div>
+
+                        <div class="row g-3 mb-3">
+                            <div class="col-sm-7">
+                                <label class="form-label fw-bold small">Estilo de Fondo (Modo Diurno)</label>
+                                <select id="apFondoEstilo" class="form-select">
+                                    <option value="grid" {% if ap.fondo_estilo == 'grid' %}selected{% endif %}>Cuadrícula Institucional</option>
+                                    <option value="gradient" {% if ap.fondo_estilo == 'gradient' %}selected{% endif %}>Degradado Suave</option>
+                                    <option value="solid" {% if ap.fondo_estilo == 'solid' %}selected{% endif %}>Color Sólido</option>
+                                </select>
+                            </div>
+                            <div class="col-sm-5">
+                                <label class="form-label fw-bold small">Color de Fondo</label>
+                                <input type="color" id="apFondoColor" class="form-control form-control-color w-100" value="{{ ap.fondo_color }}">
+                            </div>
+                        </div>
+
+                        <div class="row g-3">
+                            <div class="col-sm-7">
+                                <label class="form-label fw-bold small">Modo de Vista en Menú Principal</label>
+                                <select id="apVistaInicio" class="form-select">
+                                    <option value="tarjetas" {% if ap.vista_inicio == 'tarjetas' %}selected{% endif %}>Tarjetas Completas (con detalles)</option>
+                                    <option value="iconos" {% if ap.vista_inicio == 'iconos' %}selected{% endif %}>Iconos tipo Escritorio (Apps)</option>
+                                    <option value="compacto" {% if ap.vista_inicio == 'compacto' %}selected{% endif %}>Lista Compacta</option>
+                                </select>
+                            </div>
+                            <div class="col-sm-5">
+                                <label class="form-label fw-bold small">Columnas en Pantalla</label>
+                                <select id="apColumnasInicio" class="form-select">
+                                    <option value="6" {% if ap.columnas_inicio == 6 %}selected{% endif %}>6 por fila</option>
+                                    <option value="4" {% if ap.columnas_inicio == 4 %}selected{% endif %}>4 por fila</option>
+                                    <option value="3" {% if ap.columnas_inicio == 3 %}selected{% endif %}>3 por fila</option>
+                                    <option value="2" {% if ap.columnas_inicio == 2 %}selected{% endif %}>2 por fila</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modal Selector Visual de Íconos -->
+<div class="modal fade" id="modalSelectorIcono" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header bg-primary text-white">
+                <h5 class="modal-title fw-bold"><i class="bi bi-stars me-2"></i>Elegir Ícono del Módulo</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <input type="text" id="buscarIconoCpanel" class="form-control mb-3" placeholder="Buscar ícono (ej: laptop, red, documento, estrella, llave)...">
+                <div class="row g-2" id="gridIconosCpanel">
+                    {% for cls, nombre_ico in iconos_cpanel %}
+                    <div class="col-4 col-sm-3 col-md-2 icon-picker-item" data-search="{{ nombre_ico|lower }} {{ cls }}">
+                        <div class="border p-2 text-center icon-picker-tile h-100" onclick="elegirIconoModal('{{ cls }}')">
+                            <i class="bi {{ cls }} fs-3 text-primary d-block mb-1"></i>
+                            <div class="small text-muted text-truncate" style="font-size:0.72rem;">{{ nombre_ico }}</div>
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+{% endblock %}
+
+{% block extra_js %}
+<script>
+let _filaEditandoIcono = null;
+let _dragRowCpanel = null;
+
+function _csrfToken() {
+    const meta = document.querySelector('meta[name="csrf-token"]');
+    return meta ? meta.content : '';
+}
+
+function toggleAnclarFila(btn) {
+    const anclado = btn.dataset.anclado === '1';
+    const nuevo = !anclado;
+    btn.dataset.anclado = nuevo ? '1' : '0';
+    btn.className = nuevo
+        ? 'btn btn-sm mt-1 cp-btn-anclar btn-warning text-dark fw-bold'
+        : 'btn btn-sm mt-1 cp-btn-anclar btn-outline-secondary';
+    btn.querySelector('span').textContent = nuevo ? 'Anclado al inicio' : 'Anclar al inicio';
+
+    if (nuevo) {
+        const fila = btn.closest('.cpanel-mod-row');
+        const lista = document.getElementById('listaModulosCpanel');
+        lista.insertBefore(fila, lista.firstElementChild);
+    }
+}
+
+function moverFilaCpanel(btn, delta) {
+    const fila = btn.closest('.cpanel-mod-row');
+    const lista = document.getElementById('listaModulosCpanel');
+    const filas = Array.from(lista.querySelectorAll('.cpanel-mod-row'));
+    const idx = filas.indexOf(fila);
+    const destino = idx + delta;
+    if (idx < 0 || destino < 0 || destino >= filas.length) return;
+    if (delta < 0) {
+        lista.insertBefore(fila, filas[destino]);
+    } else {
+        lista.insertBefore(filas[destino], fila);
+    }
+}
+
+function actualizarColorFila(inp) {
+    const fila = inp.closest('.cpanel-mod-row');
+    const preview = fila.querySelector('.cp-icon-preview');
+    const color = inp.value;
+    preview.style.backgroundColor = color + '22';
+    preview.style.color = color;
+    preview.style.borderColor = color;
+}
+
+function seleccionarPresetColor(btn, color) {
+    const fila = btn.closest('.cpanel-mod-row');
+    const inp = fila.querySelector('.cp-color');
+    inp.value = color;
+    actualizarColorFila(inp);
+}
+
+function abrirSelectorIcono(btn) {
+    _filaEditandoIcono = btn.closest('.cpanel-mod-row');
+    document.getElementById('buscarIconoCpanel').value = '';
+    document.querySelectorAll('#gridIconosCpanel .icon-picker-item').forEach(el => el.classList.remove('d-none'));
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalSelectorIcono')).show();
+}
+
+function elegirIconoModal(cls) {
+    if (_filaEditandoIcono) {
+        _filaEditandoIcono.querySelector('.cp-icono').value = cls;
+        const iconEl = _filaEditandoIcono.querySelector('.cp-icon-preview i');
+        iconEl.className = 'bi ' + cls;
+    }
+    bootstrap.Modal.getInstance(document.getElementById('modalSelectorIcono'))?.hide();
+}
+
+function _recolectarConfigCpanel() {
+    const modulos = [];
+    const filas = Array.from(document.querySelectorAll('#listaModulosCpanel .cpanel-mod-row'));
+    filas.forEach((fila, idx) => {
+        modulos.push({
+            id: fila.dataset.modId,
+            etiqueta_nav: fila.querySelector('.cp-etiqueta-nav').value.trim(),
+            titulo_inicio: fila.querySelector('.cp-titulo-inicio').value.trim(),
+            descripcion: fila.querySelector('.cp-descripcion').value.trim(),
+            icono: fila.querySelector('.cp-icono').value.trim(),
+            color: fila.querySelector('.cp-color').value.trim(),
+            anclado: fila.querySelector('.cp-btn-anclar').dataset.anclado === '1',
+            visible_inicio: fila.querySelector('.cp-visible-inicio').checked,
+            visible_nav: fila.querySelector('.cp-visible-nav').checked,
+            orden: idx + 1,
+        });
+    });
+
+    const apariencia = {
+        nombre_sistema: document.getElementById('apNombreSistema').value.trim(),
+        titulo_banner: document.getElementById('apTituloBanner').value.trim(),
+        badge_1: document.getElementById('apBadge1').value.trim(),
+        badge_2: document.getElementById('apBadge2').value.trim(),
+        subtitulo_banner: document.getElementById('apSubtituloBanner').value.trim(),
+        mostrar_banner: document.getElementById('apMostrarBanner').checked,
+        navbar_color: document.getElementById('apNavbarColor').value,
+        navbar_color_2: document.getElementById('apNavbarColor2').value,
+        accent_color: document.getElementById('apAccentColor').value,
+        fondo_estilo: document.getElementById('apFondoEstilo').value,
+        fondo_color: document.getElementById('apFondoColor').value,
+        vista_inicio: document.getElementById('apVistaInicio').value,
+        columnas_inicio: parseInt(document.getElementById('apColumnasInicio').value, 10) || 6,
+    };
+
+    return { modulos, apariencia };
+}
+
+async function guardarCpanel(scope) {
+    let aplicarATodos = false;
+    if (scope === 'GLOBAL') {
+        if (!confirm('¿Deseas aplicar esta configuración como plantilla global para todos los usuarios del sistema?')) return;
+        aplicarATodos = true;
+    }
+
+    const data = _recolectarConfigCpanel();
+    const res = await fetch('/api/cpanel/guardar', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'X-CSRFToken': _csrfToken(),
+        },
+        body: JSON.stringify({
+            scope: scope,
+            aplicar_a_todos: aplicarATodos,
+            modulos: data.modulos,
+            apariencia: data.apariencia,
+        }),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || !out.ok) {
+        alert(out.error || 'No se pudo guardar la configuración.');
+        return;
+    }
+    window.location.reload();
+}
+
+async function restaurarCpanel(scope) {
+    if (!confirm('¿Restaurar los colores, etiquetas, íconos y orden originales por defecto?')) return;
+    const res = await fetch('/api/cpanel/restaurar', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'X-CSRFToken': _csrfToken(),
+        },
+        body: JSON.stringify({ scope: scope }),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (res.ok && out.ok) {
+        window.location.reload();
+    } else {
+        alert(out.error || 'Error al restaurar.');
+    }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    const buscador = document.getElementById('buscarIconoCpanel');
+    if (buscador) {
+        buscador.addEventListener('input', () => {
+            const q = buscador.value.trim().toLowerCase();
+            document.querySelectorAll('#gridIconosCpanel .icon-picker-item').forEach(el => {
+                const match = !q || (el.dataset.search || '').includes(q);
+                el.classList.toggle('d-none', !match);
+            });
+        });
+    }
+
+    const lista = document.getElementById('listaModulosCpanel');
+    if (!lista) return;
+
+    lista.addEventListener('dragstart', (e) => {
+        const row = e.target.closest('.cpanel-mod-row');
+        if (!row) return;
+        _dragRowCpanel = row;
+        row.classList.add('dragging');
+        e.dataTransfer.effectAllowed = 'move';
+    });
+
+    lista.addEventListener('dragend', () => {
+        lista.querySelectorAll('.cpanel-mod-row').forEach(r => r.classList.remove('dragging', 'drag-over'));
+        _dragRowCpanel = null;
+    });
+
+    lista.addEventListener('dragover', (e) => {
+        if (!_dragRowCpanel) return;
+        e.preventDefault();
+        const target = e.target.closest('.cpanel-mod-row');
+        if (target && target !== _dragRowCpanel) {
+            target.classList.add('drag-over');
+        }
+    });
+
+    lista.addEventListener('dragleave', (e) => {
+        const target = e.target.closest('.cpanel-mod-row');
+        if (target) target.classList.remove('drag-over');
+    });
+
+    lista.addEventListener('drop', (e) => {
+        if (!_dragRowCpanel) return;
+        e.preventDefault();
+        const target = e.target.closest('.cpanel-mod-row');
+        if (!target || target === _dragRowCpanel) return;
+        target.classList.remove('drag-over');
+        const rows = Array.from(lista.querySelectorAll('.cpanel-mod-row'));
+        if (rows.indexOf(_dragRowCpanel) < rows.indexOf(target)) {
+            lista.insertBefore(_dragRowCpanel, target.nextSibling);
+        } else {
+            lista.insertBefore(_dragRowCpanel, target);
+        }
+    });
+});
+</script>
+{% endblock %}

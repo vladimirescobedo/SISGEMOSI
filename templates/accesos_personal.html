@@ -1,0 +1,401 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h3 class="fw-bold mb-1">
+            <i class="bi bi-person-vcard-fill text-primary me-2"></i>Accesos del Personal y Comités de Compra
+        </h3>
+        <p class="text-muted mb-0">
+            Directorio de correos, usuario de acceso SGD (correo sin @dominio), campo OTROS / CLAVE y miembros externos de los 4 Comités de Compra con sus resoluciones.
+        </p>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        <button type="button" class="btn btn-success fw-bold" onclick="exportarExcelAccesos()">
+            <i class="bi bi-file-earmark-excel-fill me-1"></i> Exportar Excel
+        </button>
+        {% if puede_modificar %}
+        <button type="button" class="btn btn-primary fw-bold" onclick="abrirModalComite('COMITE 1')">
+            <i class="bi bi-person-plus-fill me-1"></i> Agregar Miembro Comité
+        </button>
+        {% endif %}
+    </div>
+</div>
+
+<!-- Pestañas -->
+<ul class="nav nav-tabs mb-4" role="tablist">
+    <li class="nav-item" role="presentation">
+        <button class="nav-link fw-bold {% if tab_activo != 'comites' %}active{% endif %}" data-bs-toggle="tab" data-bs-target="#tabAccesosPersonal" type="button" role="tab">
+            <i class="bi bi-people-fill me-1"></i> Accesos del Personal
+            <span class="badge bg-primary ms-1">{{ personal_accesos | length }}</span>
+        </button>
+    </li>
+    <li class="nav-item" role="presentation">
+        <button class="nav-link fw-bold {% if tab_activo == 'comites' %}active{% endif %}" data-bs-toggle="tab" data-bs-target="#tabComitesCompra" type="button" role="tab">
+            <i class="bi bi-award-fill me-1"></i> 4 Comités de Compra (Externos y Resoluciones)
+            <span class="badge bg-dark ms-1">{{ total_miembros_comites }}</span>
+        </button>
+    </li>
+</ul>
+
+<div class="tab-content">
+    <!-- PESTAÑA 1: ACCESOS DEL PERSONAL -->
+    <div class="tab-pane fade {% if tab_activo != 'comites' %}show active{% endif %}" id="tabAccesosPersonal" role="tabpanel">
+        <div class="card border-0 shadow-sm mb-3 p-3">
+            <div class="row g-2 align-items-center">
+                <div class="col-md-6">
+                    <div class="input-group input-group-sm">
+                        <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
+                        <input type="text" id="buscarAccesoPersonal" class="form-control" placeholder="Buscar por nombre, DNI, correo, acceso SGD u OTROS / CLAVE...">
+                    </div>
+                </div>
+                <div class="col-md-6 text-md-end small text-muted">
+                    <i class="bi bi-info-circle me-1"></i> El <strong>Acceso SGD</strong> se obtiene automáticamente tomando el correo antes del <code>@</code> (ej. <code>JQUINTA@PAE.GOB.PE</code> → <code>JQUINTA</code>).
+                </div>
+            </div>
+        </div>
+
+        <div class="card border-0 shadow-sm">
+            <div class="card-body">
+                <div class="table-responsive">
+                    <table id="tablaAccesosPersonal" class="table table-hover align-middle mb-0" data-export-title="ACCESOS DEL PERSONAL (SGD Y OTROS)">
+                        <thead class="table-dark">
+                            <tr>
+                                <th>N°</th>
+                                <th>Nombre del Personal</th>
+                                <th>Correo Electrónico</th>
+                                <th>Acceso SGD</th>
+                                <th>OTROS / CLAVE</th>
+                                {% if puede_modificar %}
+                                <th class="text-center no-export">Guardar</th>
+                                {% endif %}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for p in personal_accesos %}
+                            <tr class="fila-acceso-personal" data-tid="{{ p.trabajador_id }}">
+                                <td class="fw-bold text-muted">{{ loop.index }}</td>
+                                <td>
+                                    <div class="fw-bold">{{ p.nombre_completo }}</div>
+                                    <div class="small text-muted">DNI: {{ p.dni }}{% if p.cargo %} | {{ p.cargo }}{% endif %}</div>
+                                </td>
+                                <td style="min-width: 230px;">
+                                    {% if puede_modificar %}
+                                    <input type="text" class="form-control form-control-sm inp-correo-acceso"
+                                           value="{{ p.correo_efectivo }}"
+                                           placeholder="usuario@pae.gob.pe"
+                                           oninput="actualizarSgdDesdeCorreo(this)">
+                                    {% else %}
+                                    <span>{{ p.correo_efectivo or '-' }}</span>
+                                    {% endif %}
+                                </td>
+                                <td style="min-width: 150px;">
+                                    {% if puede_modificar %}
+                                    <input type="text" class="form-control form-control-sm fw-bold text-primary inp-sgd-acceso"
+                                           value="{{ p.acceso_sgd_efectivo }}"
+                                           placeholder="USUARIO_SGD">
+                                    {% else %}
+                                    <span class="badge bg-primary">{{ p.acceso_sgd_efectivo or '-' }}</span>
+                                    {% endif %}
+                                </td>
+                                <td style="min-width: 240px;">
+                                    {% if puede_modificar %}
+                                    <input type="text" class="form-control form-control-sm inp-otros-acceso"
+                                           value="{{ p.otros_clave }}"
+                                           placeholder="Claves, otros accesos o notas...">
+                                    {% else %}
+                                    <span>{{ p.otros_clave or '-' }}</span>
+                                    {% endif %}
+                                </td>
+                                {% if puede_modificar %}
+                                <td class="text-center no-export">
+                                    <button type="button" class="btn btn-outline-success btn-sm fw-bold btn-guardar-acceso"
+                                            onclick="guardarFilaAcceso(this, {{ p.trabajador_id }})">
+                                        <i class="bi bi-save-fill me-1"></i> Guardar
+                                    </button>
+                                </td>
+                                {% endif %}
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="6" class="text-center py-4 text-muted">
+                                    No hay personal activo registrado en el padrón.
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- PESTAÑA 2: 4 COMITÉS DE COMPRA (SEPARADOS POR COMITÉ) -->
+    <div class="tab-pane fade {% if tab_activo == 'comites' %}show active{% endif %}" id="tabComitesCompra" role="tabpanel">
+        {% for comite in comites_compra %}
+        {% set integrantes = comites_agrupados.get(comite, []) %}
+        <div class="card border-0 shadow-sm mb-4">
+            <div class="card-header bg-dark text-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <div class="fw-bold fs-5">
+                    <i class="bi bi-people-fill text-warning me-2"></i>{{ comite }}
+                    <span class="badge bg-warning text-dark ms-2 fs-6">{{ integrantes | length }} integrante(s)</span>
+                </div>
+                {% if puede_modificar %}
+                <button type="button" class="btn btn-warning text-dark btn-sm fw-bold" onclick="abrirModalComite('{{ comite }}')">
+                    <i class="bi bi-plus-circle-fill me-1"></i> Agregar Integrante a {{ comite }}
+                </button>
+                {% endif %}
+            </div>
+            <div class="card-body">
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0" data-export-title="{{ comite }} - MIEMBROS Y RESOLUCIONES">
+                        <thead class="table-light">
+                            <tr>
+                                <th>N°</th>
+                                <th>Nombres y Apellidos</th>
+                                <th>DNI</th>
+                                <th>Cargo</th>
+                                <th>Resolución de Designación</th>
+                                <th>Archivo de Resolución</th>
+                                {% if puede_modificar or puede_eliminar %}
+                                <th class="text-center no-export">Acciones</th>
+                                {% endif %}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for m in integrantes %}
+                            <tr>
+                                <td class="fw-bold text-muted">{{ loop.index }}</td>
+                                <td class="fw-bold">{{ m.nombres_apellidos }}</td>
+                                <td><span class="badge bg-light text-dark border">{{ m.dni }}</span></td>
+                                <td><span class="badge bg-primary">{{ m.cargo }}</span></td>
+                                <td>
+                                    <div class="fw-semibold">{{ m.resolucion or '-' }}</div>
+                                    {% if m.observaciones %}
+                                    <div class="small text-muted">{{ m.observaciones }}</div>
+                                    {% endif %}
+                                </td>
+                                <td class="no-export">
+                                    {% if m.ruta_archivo %}
+                                    <a href="/accesos-personal/comites/resolucion/{{ m.id }}" class="btn btn-outline-success btn-sm fw-bold">
+                                        <i class="bi bi-download me-1"></i> Descargar ({{ m.nombre_archivo or 'Resolución' }})
+                                    </a>
+                                    {% else %}
+                                    <span class="badge bg-secondary">Sin archivo</span>
+                                    {% endif %}
+                                </td>
+                                {% if puede_modificar or puede_eliminar %}
+                                <td class="text-center no-export">
+                                    <div class="d-inline-flex gap-1">
+                                        {% if puede_modificar %}
+                                        <button type="button" class="btn btn-outline-primary btn-sm"
+                                                onclick='editarMiembroComite({{ m | tojson }})'
+                                                title="Editar o subir resolución">
+                                            <i class="bi bi-pencil-square"></i>
+                                        </button>
+                                        {% endif %}
+                                        {% if puede_eliminar %}
+                                        <form method="POST" action="/accesos-personal/comites/eliminar/{{ m.id }}" class="d-inline" onsubmit="return confirm('¿Eliminar este integrante del {{ comite }}?');">
+                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                            <button type="submit" class="btn btn-outline-danger btn-sm" title="Eliminar">
+                                                <i class="bi bi-trash-fill"></i>
+                                            </button>
+                                        </form>
+                                        {% endif %}
+                                    </div>
+                                </td>
+                                {% endif %}
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="7" class="text-center py-3 text-muted">
+                                    No hay integrantes registrados en {{ comite }}.
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+
+<!-- Modal Agregar / Editar Miembro de Comité de Compra -->
+{% if puede_modificar %}
+<div class="modal fade" id="modalMiembroComite" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+        <form method="POST" action="/accesos-personal/comites/guardar" enctype="multipart/form-data" class="modal-content" data-no-confirm="1">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="id" id="comMiembroId" value="">
+            <div class="modal-header bg-dark text-white">
+                <h5 class="modal-title fw-bold" id="modalMiembroComiteTitulo">
+                    <i class="bi bi-award-fill text-warning me-2"></i>Registrar Integrante de Comité de Compra
+                </h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div class="row g-3">
+                    <div class="col-md-4">
+                        <label class="form-label small fw-bold">Comité de Compra *</label>
+                        <select name="comite" id="comComite" class="form-select form-select-sm" required>
+                            {% for comite in comites_compra %}
+                            <option value="{{ comite }}">{{ comite }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-5">
+                        <label class="form-label small fw-bold">Nombres y Apellidos *</label>
+                        <input type="text" name="nombres_apellidos" id="comNombres" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small fw-bold">DNI *</label>
+                        <input type="text" name="dni" id="comDni" class="form-control form-control-sm" required maxlength="15">
+                    </div>
+                    <div class="col-md-5">
+                        <label class="form-label small fw-bold">Cargo en el Comité *</label>
+                        <input type="text" name="cargo" id="comCargo" class="form-control form-control-sm" required placeholder="Ej: Presidente / Secretario / Tesorero / Vocal">
+                    </div>
+                    <div class="col-md-7">
+                        <label class="form-label small fw-bold">Resolución de Designación</label>
+                        <input type="text" name="resolucion" id="comResolucion" class="form-control form-control-sm" placeholder="Ej: RDE N° 045-2026-MIDIS/PAE">
+                    </div>
+                    <div class="col-md-12">
+                        <label class="form-label small fw-bold">Subir Archivo de Resolución (PDF, Word o Imagen)</label>
+                        <input type="file" name="archivo_resolucion" id="comArchivo" class="form-control form-control-sm" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png">
+                        <div id="comArchivoActual" class="small text-success fw-semibold mt-1 d-none"></div>
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label small fw-bold">Observaciones</label>
+                        <textarea name="observaciones" id="comObservaciones" class="form-control form-control-sm" rows="2"></textarea>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                <button type="submit" class="btn btn-primary fw-bold">
+                    <i class="bi bi-save-fill me-1"></i> Guardar Integrante
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endif %}
+
+{% endblock %}
+
+{% block extra_js %}
+<script>
+function actualizarSgdDesdeCorreo(inp) {
+    const fila = inp.closest('tr');
+    const sgdInp = fila.querySelector('.inp-sgd-acceso');
+    if (!sgdInp) return;
+    const correo = (inp.value || '').trim();
+    const sgd = correo.includes('@') ? correo.split('@')[0].trim().toUpperCase() : correo.toUpperCase();
+    sgdInp.value = sgd;
+}
+
+async function guardarFilaAcceso(btn, trabajadorId) {
+    const fila = btn.closest('tr');
+    const correo = (fila.querySelector('.inp-correo-acceso')?.value || '').trim();
+    const sgd = (fila.querySelector('.inp-sgd-acceso')?.value || '').trim();
+    const otros = (fila.querySelector('.inp-otros-acceso')?.value || '').trim();
+    const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+
+    const originalHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span>';
+    try {
+        const res = await fetch('/accesos-personal/guardar', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRFToken': csrf,
+            },
+            body: JSON.stringify({
+                trabajador_id: trabajadorId,
+                correo_electronico: correo,
+                acceso_sgd: sgd,
+                otros_clave: otros,
+            }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+            throw new Error(data.error || 'No se pudo guardar.');
+        }
+        if (fila.querySelector('.inp-sgd-acceso')) {
+            fila.querySelector('.inp-sgd-acceso').value = data.acceso_sgd || '';
+        }
+        btn.classList.remove('btn-outline-success');
+        btn.classList.add('btn-success');
+        btn.innerHTML = '<i class="bi bi-check-lg me-1"></i> Guardado';
+        setTimeout(() => {
+            btn.classList.remove('btn-success');
+            btn.classList.add('btn-outline-success');
+            btn.innerHTML = originalHtml;
+        }, 1600);
+    } catch (err) {
+        alert(err.message || 'Error al guardar acceso.');
+        btn.innerHTML = originalHtml;
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+function abrirModalComite(comite) {
+    document.getElementById('modalMiembroComiteTitulo').innerHTML = `<i class="bi bi-award-fill text-warning me-2"></i>Agregar Integrante a ${comite}`;
+    document.getElementById('comMiembroId').value = '';
+    document.getElementById('comComite').value = comite || 'COMITE 1';
+    document.getElementById('comNombres').value = '';
+    document.getElementById('comDni').value = '';
+    document.getElementById('comCargo').value = '';
+    document.getElementById('comResolucion').value = '';
+    document.getElementById('comArchivo').value = '';
+    document.getElementById('comObservaciones').value = '';
+    const infoArch = document.getElementById('comArchivoActual');
+    infoArch.classList.add('d-none');
+    infoArch.textContent = '';
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalMiembroComite')).show();
+}
+
+function editarMiembroComite(m) {
+    document.getElementById('modalMiembroComiteTitulo').innerHTML = `<i class="bi bi-pencil-square text-warning me-2"></i>Editar Integrante de ${m.comite}`;
+    document.getElementById('comMiembroId').value = m.id || '';
+    document.getElementById('comComite').value = m.comite || 'COMITE 1';
+    document.getElementById('comNombres').value = m.nombres_apellidos || '';
+    document.getElementById('comDni').value = m.dni || '';
+    document.getElementById('comCargo').value = m.cargo || '';
+    document.getElementById('comResolucion').value = m.resolucion || '';
+    document.getElementById('comArchivo').value = '';
+    document.getElementById('comObservaciones').value = m.observaciones || '';
+    const infoArch = document.getElementById('comArchivoActual');
+    if (m.nombre_archivo) {
+        infoArch.textContent = `Archivo actual: ${m.nombre_archivo} (sube otro solo si deseas reemplazarlo)`;
+        infoArch.classList.remove('d-none');
+    } else {
+        infoArch.classList.add('d-none');
+        infoArch.textContent = '';
+    }
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalMiembroComite')).show();
+}
+
+function exportarExcelAccesos() {
+    window.location.href = '/accesos-personal/excel';
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    const buscador = document.getElementById('buscarAccesoPersonal');
+    if (!buscador) return;
+    buscador.addEventListener('input', () => {
+        const q = buscador.value.trim().toLowerCase();
+        document.querySelectorAll('.fila-acceso-personal').forEach(tr => {
+            const txt = (tr.innerText || '').toLowerCase();
+            const inputs = Array.from(tr.querySelectorAll('input')).map(i => (i.value || '').toLowerCase()).join(' ');
+            const match = !q || txt.includes(q) || inputs.includes(q);
+            tr.classList.toggle('d-none', !match);
+        });
+    });
+});
+</script>
+{% endblock %}

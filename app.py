@@ -2,11 +2,13 @@ import os
 import json
 import hashlib
 import hmac
+import ipaddress
 import math
 import re
 import secrets
 import unicodedata
 import urllib.parse
+import urllib.error
 import urllib.request
 import time
 from xml.sax.saxutils import escape as escape_xml
@@ -28,9 +30,20 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+from PIL import Image, ImageDraw, ImageFont
 from database import (
     get_db, init_db, get_biblioteca_db, init_biblioteca_db,
     ensure_apowerrec_schema, ensure_access_matrix_schema, normalizar_numero_celular,
+    normalizar_texto_busqueda,
+)
+from network_inventory import (
+    DEVICE_TYPES as NETWORK_DEVICE_TYPES,
+    detect_local_network,
+    infer_device_type,
+    infer_vendor_from_mac,
+    normalize_mac,
+    run_speed_test,
+    scan_local_network,
 )
 from excel_loader import importar_trabajadores_excel, formatear_solo_fecha
 from equipos_loader import importar_equipos_excel
@@ -41,6 +54,54 @@ from sgd_processor import (
     aplicar_umbral_antiguedad,
 )
 from config import GRAPHRAG_SOURCE_DIR
+from analista_documental_service import (
+    AnalistaDocumentalError,
+    listar_mapa_documental,
+    obtener_configuracion_analista,
+    guardar_configuracion_analista,
+    responder_pregunta_documentos,
+    sincronizar_y_analizar_carpeta,
+)
+from report_helpers import (
+    ALTURA_BLOQUE_FIRMAS_JPG,
+    agregar_encabezado_pae_excel,
+    agregar_encabezado_pae_pdf,
+    agregar_firmas_excel,
+    agregar_firmas_pdf,
+    altura_encabezado_pae_jpg,
+    dibujar_firmas_jpg,
+    normalizar_tipo_acta,
+    obtener_titulo_acta,
+    parsear_firmantes,
+    pegar_encabezado_pae_jpg,
+)
+from cpanel_helpers import (
+    APARIENCIA_DEFECTO,
+    ICONOS_CPANEL,
+    MODULOS_DEFECTO,
+    guardar_config_cpanel,
+    obtener_config_cpanel,
+    restaurar_config_cpanel,
+)
+from so_helpers import (
+    EDICIONES_SO,
+    ESTADOS_BACKUP,
+    ESTADOS_LICENCIA,
+    MODALIDADES_TRABAJO,
+    SISTEMAS_OPERATIVOS,
+    TIPOS_BACKUP,
+    TIPOS_EQUIPO_SO,
+    VERSIONES_OFFICE,
+    asegurar_tarea_mensual_backup_nas,
+    ensure_so_schema,
+    obtener_alerta_backup_nas,
+    obtener_config_backup_mensual,
+)
+from accesos_helpers import (
+    COMITES_COMPRA,
+    calcular_acceso_sgd,
+    ensure_accesos_schema,
+)
 from graph_rag import (
     GraphRAGError,
     analyze_document_content as graph_rag_analyze_document_content,
@@ -73,6 +134,7 @@ SGD_FOLDER = "uploads_sgd"
 DOCUMENTOS_FOLDER = "uploads_documentos"
 CONTRATOS_FOLDER = os.path.join(UPLOAD_FOLDER, "contratos")
 BIBLIOTECA_FOLDER = os.path.join(UPLOAD_FOLDER, "biblioteca")
+RESOLUCIONES_COMITES_FOLDER = os.path.join(UPLOAD_FOLDER, "resoluciones_comites")
 def guardar_archivo_subido(archivo, carpeta, extensiones_permitidas):
     nombre_original = secure_filename(archivo.filename or "")
     extension = os.path.splitext(nombre_original)[1].lower()
@@ -119,7 +181,7 @@ def buscar_trabajador_con_celular(cursor, numero, trabajador_id_excluir=None):
     consulta = """
         SELECT id, dni, nombres, apellido_paterno, apellido_materno
         FROM trabajadores
-        WHERE celular_institucional_normalizado = ?
+        WHERE celular_institucional_normalizado = ? AND activo = 1
     """
     parametros = [celular_normalizado]
     if trabajador_id_excluir is not None:
@@ -615,7 +677,7 @@ def agregar_cabeceras_seguridad(response):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
     if PRODUCTION_MODE:
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return response
@@ -718,6 +780,23 @@ def extraer_texto_archivo(ruta_archivo):
             return None
     return None
 
+def limpiar_texto_documental(texto):
+    """Elimina ruido repetitivo del SGD y normaliza espacios del documento."""
+    if not texto:
+        return ""
+
+    patrones_ruido = (
+        r"Esta es una representación impresa.*?validador\.xhtml",
+        r"\"Decenio de la Igualdad de Oportunidades para Mujeres y Hombres\"",
+        r"\"Año de la Esperanza y el Fortalecimiento.*?\"",
+    )
+    limpio = texto
+    for patron in patrones_ruido:
+        limpio = re.sub(patron, "", limpio, flags=re.DOTALL | re.IGNORECASE)
+
+    limpio = re.sub(r"\n{3,}", "\n\n", limpio)
+    return limpio.strip()
+
 def analizar_con_gemini(texto_base=None, ruta_archivo=None):
     api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     if not api_key:
@@ -732,49 +811,78 @@ def analizar_con_gemini(texto_base=None, ruta_archivo=None):
         if texto_archivo:
             texto_final = (texto_final + "\n\n" + texto_archivo).strip()
 
+    texto_final = limpiar_texto_documental(texto_final)
     if not texto_final:
         return {
             "estado": "sin_texto",
-            "resumen": "El documento no tiene texto extraíble para analizar con Gemini. Puedes escribir el contenido o requerimiento manualmente.",
+            "resumen": "El documento no tiene texto extraíble (posiblemente es un PDF escaneado como imagen). Puedes ingresar el contenido manualmente o aplicar OCR.",
         }
 
+    fecha_hoy = datetime.now().strftime("%d/%m/%Y")
     prompt = (
-        "Eres un asistente de gestión documentaria para la Universidad. Analiza el texto e identifica: "
-        "1) el contenido principal del documento, 2) el requerimiento o pedido específico, 3) el destinatario o área involucrada y 4) el posible plazo o acción sugerida. "
-        "Responde en español, en un formato claro y breve, con un resumen ejecutivo."
+        f"Eres un analista experto en gestión documentaria de una oficina pública. Hoy es {fecha_hoy}.\n"
+        "Analiza el siguiente documento administrativo (carta, oficio, memorando, informe, resolución u otro), "
+        "ignorando sellos, pies de página legales y listas extensas de destinatarios en anexos.\n\n"
+        "Responde en español, de forma directa y ejecutiva, usando exactamente estas 4 secciones:\n"
+        "1. **De qué trata (Resumen):** 2 o 3 líneas claras con el tipo y número de documento, quién lo envía y el tema central.\n"
+        "2. **Qué están tratando de hacer (Objetivo real):** Explica en lenguaje sencillo cuál es la intención práctica detrás del documento.\n"
+        "3. **Qué se debe hacer (Acciones concretas):** Pasos a seguir, a quién involucra o a qué área derivar.\n"
+        "4. **Datos clave y plazos:** Fechas límite, horarios, enlaces o montos. Si una fecha ya pasó respecto a hoy, indícalo claramente."
     )
 
     payload = {
         "contents": [{
             "parts": [
                 {"text": prompt},
-                {"text": texto_final[:12000]}
+                {"text": f"--- CONTENIDO DEL DOCUMENTO ---\n{texto_final[:20000]}"}
             ]
         }],
         "generationConfig": {
-            "temperature": 0.2,
-            "maxOutputTokens": 800
+            "temperature": 0.15,
+            "maxOutputTokens": 900
         }
     }
 
     try:
         request_obj = urllib.request.Request(
-            f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={api_key}",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent",
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"}
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+            },
+            method="POST",
         )
-        with urllib.request.urlopen(request_obj, timeout=30) as response:
+        with urllib.request.urlopen(request_obj, timeout=20) as response:
             respuesta = json.loads(response.read().decode("utf-8"))
-        texto_resumen = respuesta.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text")
-        if texto_resumen:
-            return {"estado": "ok", "resumen": texto_resumen.strip()}
-    except Exception:
-        pass
 
-    return {
-        "estado": "error_api",
-        "resumen": "Se intentó analizar el documento con Gemini, pero la API no respondió correctamente. El archivo quedó registrado y puede revisarse manualmente.",
-    }
+        candidatos = respuesta.get("candidates", [])
+        if candidatos:
+            partes = candidatos[0].get("content", {}).get("parts", [])
+            texto_resumen = "".join(
+                parte.get("text", "") for parte in partes if isinstance(parte, dict)
+            ).strip()
+            if texto_resumen:
+                return {"estado": "ok", "resumen": texto_resumen}
+
+        return {
+            "estado": "sin_respuesta",
+            "resumen": "Gemini respondió, pero no generó texto de resumen. El documento quedó registrado para revisión manual.",
+        }
+    except urllib.error.HTTPError as error:
+        detalle = error.read().decode("utf-8", errors="ignore")
+        return {
+            "estado": "error_api",
+            "resumen": f"Error HTTP {error.code} al consultar Gemini. El documento quedó registrado para revisión manual.",
+            "detalle_tecnico": detalle[:300],
+        }
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as error:
+        return {
+            "estado": "error_api",
+            "resumen": "No se pudo conectar con la API de Gemini. El documento quedó registrado para revisión manual.",
+            "detalle_tecnico": str(error)[:300],
+        }
+
 
 def login_required(f):
     @wraps(f)
@@ -804,6 +912,9 @@ PERMISSION_MODULES = {
     "reportes": "Reportes",
     "biblioteca": "Biblioteca Virtual PAE",
     "cargos_asignaciones": "Cargos y sistemas asignados",
+    "sistemas_operativos": "Sistemas Operativos y Office",
+    "accesos_personal": "Accesos del Personal y Comités de Compra",
+    "pausa_activa": "Pausa Activa",
 }
 PERMISSION_ACTIONS = {
     "ver": "Ver",
@@ -898,6 +1009,60 @@ def calcular_duracion(f_ini_str, f_fin_str=None):
 def codigo_control_actividad(actividad_id):
     return f"ACT-{int(actividad_id):06d}"
 
+def _obtener_trabajadores_firmas_globales():
+    """Devuelve lista ligera de trabajadores activos para el selector de firmantes."""
+    if not session.get("usuario_id"):
+        return []
+    conn = get_db()
+    try:
+        rows = conn.execute("""
+            SELECT id, dni, cargo,
+                   TRIM(COALESCE(nombres, '') || ' ' || COALESCE(apellido_paterno, '') || ' ' || COALESCE(apellido_materno, '')) AS nombre_firma
+            FROM trabajadores
+            WHERE activo = 1
+            ORDER BY apellido_paterno ASC, apellido_materno ASC, nombres ASC
+        """).fetchall()
+        return [dict(r) for r in rows]
+    except Exception:
+        return []
+    finally:
+        conn.close()
+
+
+def _obtener_cpanel_actual():
+    conn = get_db()
+    try:
+        return obtener_config_cpanel(conn, session.get("usuario_id"))
+    except Exception:
+        return {"apariencia": dict(APARIENCIA_DEFECTO), "modulos": list(MODULOS_DEFECTO), "scope_activo": "DEFAULT"}
+    finally:
+        conn.close()
+
+
+def modulo_cpanel_permitido(modulo):
+    if not isinstance(modulo, dict):
+        return False
+    if modulo.get("solo_admin"):
+        return session.get("rol") == "ADMIN"
+    perm_mod = modulo.get("permiso_modulo")
+    if perm_mod:
+        return usuario_tiene_permiso(perm_mod, modulo.get("permiso_accion") or "ver")
+    return True
+
+
+def _obtener_alerta_backup_actual():
+    if not session.get("usuario_id"):
+        return None
+    conn = get_db()
+    try:
+        asegurar_tarea_mensual_backup_nas(conn, session.get("usuario_id"))
+        return obtener_alerta_backup_nas(conn)
+    except Exception:
+        return None
+    finally:
+        conn.close()
+
+
 @app.context_processor
 def utility_processor():
     return dict(
@@ -905,6 +1070,10 @@ def utility_processor():
         codigo_control_actividad=codigo_control_actividad,
         usuario_tiene_permiso=usuario_tiene_permiso,
         csrf_token=obtener_token_csrf,
+        trabajadores_firmas_globales=_obtener_trabajadores_firmas_globales(),
+        cpanel_config=_obtener_cpanel_actual(),
+        modulo_cpanel_permitido=modulo_cpanel_permitido,
+        alerta_backup_nas=_obtener_alerta_backup_actual(),
     )
 
 NIVELES_ACCESO_UT = {
@@ -2293,6 +2462,14 @@ def inicio():
                            tokens_por_vencer=tokens_por_vencer,
                            total_documentos=total_documentos)
 
+
+@app.route("/pausa-activa")
+@permiso_requerido("pausa_activa", "ver")
+@login_required
+def pausa_activa():
+    return render_template("pausa_activa.html")
+
+
 def validar_estado_bienes_patrimoniales(payload):
     if not isinstance(payload, dict):
         raise ValueError("El formato del inventario patrimonial no es válido.")
@@ -2532,19 +2709,26 @@ def _leer_estado_bienes_patrimoniales(conn):
 
 
 def _tipo_equipo_para_cad(descripcion):
+    """Clasifica la descripción del bien en un tipo visual específico para el plano CAD."""
     texto = unicodedata.normalize("NFD", str(descripcion or "").lower())
     texto = "".join(caracter for caracter in texto if unicodedata.category(caracter) != "Mn")
     tipos = (
-        (("cpu", "computadora", "unidad central", "pc "), "pc"),
+        (("laptop", "portatil", "notebook"), "laptop"),
+        (("unidad central", "cpu", "computadora", "pc "), "pc"),
+        (("televisor", "smart tv"), "televisor"),
         (("monitor", "pantalla"), "monitor"),
         (("teclado", "keyboard"), "teclado"),
-        (("laptop", "portatil", "notebook"), "laptop"),
-        (("impresora", "multifuncional"), "impresora"),
+        (("capturador de imagen", "scanner", "escaner"), "scanner"),
+        (("impresora", "multifuncional", "copiadora"), "impresora"),
+        (("videocamara", "videoconferencia", "camara", "webcam"), "camara"),
+        (("telefono", "voz ip", "voip"), "telefono"),
+        (("proyector", "proyeccion multimedia"), "proyector"),
+        (("disco duro", "almacenamiento"), "disco"),
+        (("lectora", "tarjeta inteligente"), "lectora"),
+        (("switch", "router", "servidor"), "switch"),
         (("escritorio", "mesa"), "escritorio"),
         (("silla", "sillon"), "silla"),
-        (("archivador", "estante"), "archivador"),
-        (("switch", "router", "servidor"), "switch"),
-        (("proyector",), "proyector"),
+        (("archivador", "estante", "armario", "credensa"), "archivador"),
     )
     return next(
         (tipo for palabras, tipo in tipos if any(palabra in texto for palabra in palabras)),
@@ -2579,7 +2763,7 @@ def _bienes_cad_desde_catalogo(conn, estado_legacy=None):
         FROM equipos e
         LEFT JOIN prestamos p ON p.equipo_id = e.id AND p.estado = 'ACTIVO'
         LEFT JOIN trabajadores t ON t.id = p.trabajador_id
-        WHERE e.categoria = 'MOBILIARIO'
+        WHERE e.categoria IN ('MOBILIARIO', 'INFORMATICOS')
         ORDER BY e.id
     """).fetchall()
 
@@ -2659,8 +2843,8 @@ def _guardar_bienes_cad(conn, estado, usuario_id):
                     "SELECT categoria FROM equipos WHERE id = ?",
                     (equipo_id,),
                 ).fetchone()
-                if not equipo or equipo["categoria"] != "MOBILIARIO":
-                    raise ValueError("El bien vinculado ya no pertenece al inventario de MOBILIARIO.")
+                if not equipo or equipo["categoria"] not in ("MOBILIARIO", "INFORMATICOS"):
+                    raise ValueError("El bien vinculado ya no pertenece al inventario de MOBILIARIO / INFORMATICOS.")
                 conn.execute("""
                     UPDATE equipos
                     SET codigo_margesi = ?, codigo_interno = ?, tipo_equipo = ?,
@@ -2678,8 +2862,8 @@ def _guardar_bienes_cad(conn, estado, usuario_id):
                 "SELECT categoria FROM equipos WHERE id = ?",
                 (equipo_id,),
             ).fetchone()
-            if not equipo or equipo["categoria"] != "MOBILIARIO":
-                raise ValueError("El bien vinculado ya no pertenece al inventario de MOBILIARIO.")
+            if not equipo or equipo["categoria"] not in ("MOBILIARIO", "INFORMATICOS"):
+                raise ValueError("El bien vinculado ya no pertenece al inventario de MOBILIARIO / INFORMATICOS.")
             conn.execute("""
                 INSERT INTO bienes_patrimoniales_ubicaciones (
                     equipo_id, piso, x, y, rotacion, ambiente, en_plano
@@ -2798,6 +2982,154 @@ def api_bienes_patrimoniales_estado():
     finally:
         conn.close()
 
+
+@app.route("/api/bienes-patrimoniales/pisos", methods=["POST"])
+@login_required
+def api_bienes_patrimoniales_pisos():
+    """Guarda directamente la configuración de pisos en Bienes Patrimoniales CAD."""
+    if not usuario_tiene_permiso("bienes_patrimoniales", "modificar"):
+        return jsonify(error="No tiene permiso para modificar los pisos."), 403
+
+    payload = request.get_json(silent=True) or {}
+    floors = payload.get("floors")
+    if not isinstance(floors, list) or not 1 <= len(floors) <= 50:
+        return jsonify(error="Debe configurar entre 1 y 50 pisos."), 400
+
+    pisos_validados = []
+    vistos = set()
+    for p in floors:
+        if not isinstance(p, dict):
+            return jsonify(error="Formato de piso no válido."), 400
+        num = p.get("number")
+        if type(num) is not int or not 1 <= num <= 100 or num in vistos:
+            return jsonify(error="Número de piso inválido o duplicado."), 400
+        lbl = str(p.get("label") or "").strip()
+        if not lbl or len(lbl) > 120:
+            return jsonify(error="La etiqueta del piso es obligatoria (máx. 120 caracteres)."), 400
+        vistos.add(num)
+        pisos_validados.append({"number": num, "label": lbl})
+    pisos_validados.sort(key=lambda x: x["number"])
+
+    conn = get_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        actual = _leer_estado_bienes_patrimoniales(conn)
+        if not actual:
+            conn.rollback()
+            return jsonify(error="El plano CAD aún no ha sido inicializado."), 400
+        state = actual["state"]
+        state["floors"] = pisos_validados
+        rooms = state.get("rooms") or {}
+        for p in pisos_validados:
+            rooms.setdefault(str(p["number"]), [])
+        state["rooms"] = rooms
+        conn.execute("""
+            INSERT INTO bienes_patrimoniales_estado (
+                id, estado_json, version, actualizado_por, actualizado_el
+            )
+            VALUES (1, ?, 1, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(id) DO UPDATE SET
+                estado_json = excluded.estado_json,
+                version = bienes_patrimoniales_estado.version + 1,
+                actualizado_por = excluded.actualizado_por,
+                actualizado_el = CURRENT_TIMESTAMP
+        """, (json.dumps(state, ensure_ascii=False), session.get("usuario_id")))
+        conn.commit()
+        nuevo = _leer_estado_bienes_patrimoniales(conn)
+        return jsonify(ok=True, floors=pisos_validados, version=nuevo["version"])
+    finally:
+        conn.close()
+
+
+@app.route("/api/bienes-patrimoniales/ambientes", methods=["POST"])
+@login_required
+def api_bienes_patrimoniales_ambientes():
+    """Guarda directamente los ambientes (oficinas) por piso en Bienes Patrimoniales CAD."""
+    if not usuario_tiene_permiso("bienes_patrimoniales", "modificar"):
+        return jsonify(error="No tiene permiso para modificar los ambientes."), 403
+
+    payload = request.get_json(silent=True) or {}
+    rooms = payload.get("rooms")
+    if not isinstance(rooms, dict):
+        return jsonify(error="La lista de ambientes no es válida."), 400
+
+    conn = get_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        actual = _leer_estado_bienes_patrimoniales(conn)
+        if not actual:
+            conn.rollback()
+            return jsonify(error="El plano CAD aún no ha sido inicializado."), 400
+        state = actual["state"]
+        pisos_habilitados = {int(f["number"]) for f in (state.get("floors") or []) if isinstance(f, dict) and "number" in f}
+
+        ambientes_validados = {}
+        for piso_key, ambientes in rooms.items():
+            try:
+                piso = int(piso_key)
+            except (TypeError, ValueError, OverflowError) as error:
+                conn.rollback()
+                return jsonify(error="Se recibió un piso no válido para los ambientes."), 400
+            if piso not in pisos_habilitados or not isinstance(ambientes, list) or len(ambientes) > 100:
+                conn.rollback()
+                return jsonify(error="La lista de ambientes de un piso no es válida."), 400
+            lista_ambientes = []
+            ids_ambientes = set()
+            for ambiente in ambientes:
+                if not isinstance(ambiente, dict):
+                    conn.rollback()
+                    return jsonify(error="Uno de los ambientes tiene formato no válido."), 400
+                ambiente_id = str(ambiente.get("id", "")).strip()
+                nombre = str(ambiente.get("name", "")).strip()
+                color = str(ambiente.get("color", "border-blue-500 bg-blue-500/10")).strip()
+                if not ambiente_id or len(ambiente_id) > 100 or ambiente_id in ids_ambientes:
+                    conn.rollback()
+                    return jsonify(error="Cada ambiente debe tener un identificador único."), 400
+                ids_ambientes.add(ambiente_id)
+                if not nombre or len(nombre) > 150:
+                    conn.rollback()
+                    return jsonify(error="El nombre del ambiente es obligatorio (máx. 150 caracteres)."), 400
+                try:
+                    x = float(ambiente.get("x") or 0)
+                    y = float(ambiente.get("y") or 0)
+                    width = float(ambiente.get("width") or 340)
+                    height = float(ambiente.get("height") or 260)
+                except (TypeError, ValueError, OverflowError):
+                    conn.rollback()
+                    return jsonify(error="Las dimensiones o coordenadas del ambiente no son válidas."), 400
+                lista_ambientes.append({
+                    "id": ambiente_id,
+                    "name": nombre,
+                    "x": x,
+                    "y": y,
+                    "width": width,
+                    "height": height,
+                    "color": color,
+                })
+            ambientes_validados[str(piso)] = lista_ambientes
+
+        for piso in pisos_habilitados:
+            ambientes_validados.setdefault(str(piso), [])
+        state["rooms"] = ambientes_validados
+
+        conn.execute("""
+            INSERT INTO bienes_patrimoniales_estado (
+                id, estado_json, version, actualizado_por, actualizado_el
+            )
+            VALUES (1, ?, 1, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(id) DO UPDATE SET
+                estado_json = excluded.estado_json,
+                version = bienes_patrimoniales_estado.version + 1,
+                actualizado_por = excluded.actualizado_por,
+                actualizado_el = CURRENT_TIMESTAMP
+        """, (json.dumps(state, ensure_ascii=False), session.get("usuario_id")))
+        conn.commit()
+        nuevo = _leer_estado_bienes_patrimoniales(conn)
+        return jsonify(ok=True, rooms=ambientes_validados, version=nuevo["version"])
+    finally:
+        conn.close()
+
+
 @app.route("/api/bienes-patrimoniales/inicializar", methods=["POST"])
 @login_required
 def api_inicializar_bienes_patrimoniales():
@@ -2838,6 +3170,10 @@ def api_inicializar_bienes_patrimoniales():
         conn.close()
 
 # ================= BIBLIOTECA VIRTUAL PAE UT APURIMAC =================
+def normalizar_nombre_evento_biblioteca(valor):
+    return str(valor or "").strip().upper()
+
+
 @app.route("/biblioteca")
 @permiso_requerido("biblioteca", "ver")
 @login_required
@@ -2845,11 +3181,13 @@ def ver_biblioteca():
     busqueda = request.args.get("q", "").strip()
     conn = get_biblioteca_db()
     if busqueda:
-        patron = f"%{busqueda}%"
+        patron = f"%{normalizar_texto_busqueda(busqueda)}%"
         registros = conn.execute("""
             SELECT * FROM biblioteca_pae
-            WHERE fecha_publicacion LIKE ? OR nombre_evento LIKE ?
-               OR link LIKE ? OR observaciones LIKE ?
+            WHERE NORMALIZAR_BUSQUEDA(fecha_publicacion) LIKE ?
+               OR NORMALIZAR_BUSQUEDA(nombre_evento) LIKE ?
+               OR NORMALIZAR_BUSQUEDA(link) LIKE ?
+               OR NORMALIZAR_BUSQUEDA(observaciones) LIKE ?
             ORDER BY id DESC
         """, (patron, patron, patron, patron)).fetchall()
     else:
@@ -2863,7 +3201,7 @@ def ver_biblioteca():
 @permiso_requerido("biblioteca", "modificar")
 @login_required
 def nuevo_registro_biblioteca():
-    evento = request.form.get("nombre_evento", "").strip()
+    evento = normalizar_nombre_evento_biblioteca(request.form.get("nombre_evento"))
     link = request.form.get("link", "").strip()
     if not evento or not link:
         flash("El nombre del evento y el link son obligatorios.", "warning")
@@ -2884,6 +3222,48 @@ def nuevo_registro_biblioteca():
     conn.commit()
     conn.close()
     flash("Registro agregado a la Biblioteca Virtual.", "success")
+    return redirect(url_for("ver_biblioteca"))
+
+@app.route("/biblioteca/editar/<int:registro_id>", methods=["POST"])
+@permiso_requerido("biblioteca", "modificar")
+@login_required
+def editar_registro_biblioteca(registro_id):
+    evento = normalizar_nombre_evento_biblioteca(request.form.get("nombre_evento"))
+    link = request.form.get("link", "").strip()
+    if not evento or not link:
+        flash("El nombre del evento y el link son obligatorios.", "warning")
+        return redirect(url_for("ver_biblioteca"))
+    try:
+        fecha_publicacion = validar_fecha_formulario(
+            request.form.get("fecha_publicacion"), "la fecha de publicación"
+        )
+    except ValueError as error:
+        flash(str(error), "warning")
+        return redirect(url_for("ver_biblioteca"))
+
+    conn = get_biblioteca_db()
+    existente = conn.execute(
+        "SELECT id FROM biblioteca_pae WHERE id = ?", (registro_id,)
+    ).fetchone()
+    if not existente:
+        conn.close()
+        flash("No se encontró el registro seleccionado.", "danger")
+        return redirect(url_for("ver_biblioteca"))
+
+    conn.execute("""
+        UPDATE biblioteca_pae
+        SET fecha_publicacion = ?, nombre_evento = ?, link = ?, observaciones = ?
+        WHERE id = ?
+    """, (
+        fecha_publicacion,
+        evento,
+        link,
+        request.form.get("observaciones", "").strip(),
+        registro_id,
+    ))
+    conn.commit()
+    conn.close()
+    flash("Registro actualizado en la Biblioteca Virtual.", "success")
     return redirect(url_for("ver_biblioteca"))
 
 @app.route("/biblioteca/importar", methods=["POST"])
@@ -2935,15 +3315,17 @@ def importar_registros_biblioteca(ruta_archivo):
     fila_encabezados = None
     for numero, fila in enumerate(filas):
         normalizados = [normalizar_encabezado(valor) for valor in fila]
-        tiene_fecha = any(valor.startswith("fecha") and ("grabacion" in valor or "publicacion" in valor) for valor in normalizados)
-        tiene_evento = any(valor in ("nombredela ponencia", "nombredelaponencia", "nombreevento", "evento", "titulo") for valor in normalizados)
+        tiene_evento = any(valor in (
+            "nombredelaponencia", "nombredeponencia", "nombredeevento",
+            "nombreevento", "evento", "titulo", "ponencia"
+        ) for valor in normalizados)
         tiene_link = any(valor in ("link", "enlace", "url", "direccion") for valor in normalizados)
-        if tiene_fecha and tiene_evento and tiene_link:
+        if tiene_evento and tiene_link:
             encabezados = normalizados
             fila_encabezados = numero
             break
     if encabezados is None:
-        raise ValueError("No se encontraron encabezados reconocibles. Use fecha de grabación/publicación, nombre del evento o ponencia, link y observaciones.")
+        raise ValueError("No se encontraron encabezados reconocibles. Use nombre del evento o ponencia y link; la fecha y las observaciones son opcionales.")
 
     def buscar_indice(opciones):
         for opcion in opciones:
@@ -2951,8 +3333,13 @@ def importar_registros_biblioteca(ruta_archivo):
                 return encabezados.index(opcion)
         return None
 
-    indice_fecha = buscar_indice(("fechadegrabacionpublicacion", "fechapublicacion", "fecha"))
-    indice_evento = buscar_indice(("nombredelaponencia", "nombredel evento", "nombreevento", "evento", "titulo"))
+    indice_fecha = buscar_indice((
+        "fechadegrabacionpublicacion", "fechadegrabacion", "fechapublicacion", "fecha"
+    ))
+    indice_evento = buscar_indice((
+        "nombredelaponencia", "nombredeponencia", "nombredeevento",
+        "nombreevento", "evento", "titulo", "ponencia"
+    ))
     indice_link = buscar_indice(("link", "enlace", "url", "direccion"))
     indice_observaciones = buscar_indice(("observacion", "observaciones", "comentario", "notas"))
     if indice_evento is None or indice_link is None:
@@ -2963,7 +3350,9 @@ def importar_registros_biblioteca(ruta_archivo):
     omitidos = 0
     for fila in filas:
         valores = list(fila)
-        evento = str(valores[indice_evento] or "").strip() if indice_evento < len(valores) else ""
+        evento = normalizar_nombre_evento_biblioteca(
+            valores[indice_evento] if indice_evento < len(valores) else ""
+        )
         link = str(valores[indice_link] or "").strip() if indice_link < len(valores) else ""
         if not evento and not link:
             continue
@@ -2978,9 +3367,15 @@ def importar_registros_biblioteca(ruta_archivo):
             omitidos += 1
             continue
         observaciones = str(valores[indice_observaciones] or "").strip() if indice_observaciones is not None and indice_observaciones < len(valores) else ""
-        existente = conn.execute("SELECT id FROM biblioteca_pae WHERE nombre_evento = ? AND link = ?", (evento, link)).fetchone()
+        existente = conn.execute(
+            "SELECT id FROM biblioteca_pae WHERE link = ?", (link,)
+        ).fetchone()
         if existente:
-            conn.execute("UPDATE biblioteca_pae SET fecha_publicacion = ?, observaciones = ? WHERE id = ?", (fecha, observaciones, existente["id"]))
+            conn.execute("""
+                UPDATE biblioteca_pae
+                SET fecha_publicacion = ?, nombre_evento = ?, observaciones = ?
+                WHERE id = ?
+            """, (fecha, evento, observaciones, existente["id"]))
         else:
             conn.execute("INSERT INTO biblioteca_pae (fecha_publicacion, nombre_evento, link, observaciones) VALUES (?, ?, ?, ?)", (fecha, evento, link, observaciones))
         cantidad += 1
@@ -3007,8 +3402,16 @@ def exportar_biblioteca_excel():
     busqueda = request.args.get("q", "").strip()
     conn = get_biblioteca_db()
     if busqueda:
-        patron = f"%{busqueda}%"
-        filas = conn.execute("SELECT fecha_publicacion, nombre_evento, link, observaciones FROM biblioteca_pae WHERE fecha_publicacion LIKE ? OR nombre_evento LIKE ? OR link LIKE ? OR observaciones LIKE ? ORDER BY id DESC", (patron, patron, patron, patron)).fetchall()
+        patron = f"%{normalizar_texto_busqueda(busqueda)}%"
+        filas = conn.execute("""
+            SELECT fecha_publicacion, nombre_evento, link, observaciones
+            FROM biblioteca_pae
+            WHERE NORMALIZAR_BUSQUEDA(fecha_publicacion) LIKE ?
+               OR NORMALIZAR_BUSQUEDA(nombre_evento) LIKE ?
+               OR NORMALIZAR_BUSQUEDA(link) LIKE ?
+               OR NORMALIZAR_BUSQUEDA(observaciones) LIKE ?
+            ORDER BY id DESC
+        """, (patron, patron, patron, patron)).fetchall()
     else:
         filas = conn.execute("SELECT fecha_publicacion, nombre_evento, link, observaciones FROM biblioteca_pae ORDER BY id DESC").fetchall()
     conn.close()
@@ -3016,13 +3419,45 @@ def exportar_biblioteca_excel():
     hoja = libro.active
     hoja.title = "Biblioteca Virtual PAE"
     encabezados = ["FECHA DE GRABACIÓN/PUBLICACIÓN", "NOMBRE DEL EVENTO", "LINK", "OBSERVACIONES"]
-    hoja.append(encabezados)
-    for celda in hoja[1]:
+    row_offset = agregar_encabezado_pae_excel(hoja, len(encabezados))
+    fila_titulo = row_offset + 1
+    fila_subtitulo = row_offset + 2
+    fila_encabezados = row_offset + 3
+    ultima_columna = openpyxl.utils.get_column_letter(len(encabezados))
+
+    hoja.merge_cells(start_row=fila_titulo, start_column=1, end_row=fila_titulo, end_column=len(encabezados))
+    titulo = hoja.cell(row=fila_titulo, column=1, value="BIBLIOTECA VIRTUAL PAE UT APURÍMAC")
+    titulo.font = Font(name="Calibri", size=13, bold=True, color="FFFFFF")
+    titulo.fill = PatternFill(start_color="1F4E79", end_color="1F4E79", fill_type="solid")
+    titulo.alignment = Alignment(horizontal="center", vertical="center")
+    hoja.row_dimensions[fila_titulo].height = 28
+
+    hoja.merge_cells(start_row=fila_subtitulo, start_column=1, end_row=fila_subtitulo, end_column=len(encabezados))
+    subtitulo = hoja.cell(
+        row=fila_subtitulo,
+        column=1,
+        value=f"Generado: {datetime.now().strftime('%d/%m/%Y %H:%M')}  |  Total registros: {len(filas)}",
+    )
+    subtitulo.font = Font(name="Calibri", size=10, italic=True, color="1F4E79")
+    subtitulo.alignment = Alignment(horizontal="center", vertical="center")
+
+    for numero, encabezado in enumerate(encabezados, start=1):
+        celda = hoja.cell(row=fila_encabezados, column=numero, value=encabezado)
         celda.font = Font(bold=True, color="FFFFFF")
         celda.fill = PatternFill(start_color="075985", end_color="075985", fill_type="solid")
         celda.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    for fila in filas:
-        hoja.append([fila["fecha_publicacion"] or "", fila["nombre_evento"] or "", fila["link"] or "", fila["observaciones"] or ""])
+    for numero_fila, fila in enumerate(filas, start=fila_encabezados + 1):
+        datos = [
+            fila["fecha_publicacion"] or "",
+            fila["nombre_evento"] or "",
+            fila["link"] or "",
+            fila["observaciones"] or "",
+        ]
+        for numero_columna, valor in enumerate(datos, start=1):
+            hoja.cell(row=numero_fila, column=numero_columna, value=valor)
+
+    hoja.freeze_panes = hoja.cell(row=fila_encabezados + 1, column=1)
+    hoja.auto_filter.ref = f"A{fila_encabezados}:{ultima_columna}{fila_encabezados + len(filas)}"
     for columna in hoja.columns:
         letra = openpyxl.utils.get_column_letter(columna[0].column)
         hoja.column_dimensions[letra].width = min(max(max(len(str(c.value or "")) for c in columna) + 3, 16), 70)
@@ -3884,7 +4319,12 @@ def sincronizar_grabacion_apowerrec():
             cursor_biblioteca = biblioteca_conn.execute("""
                 INSERT INTO biblioteca_pae (fecha_publicacion, nombre_evento, link, observaciones)
                 VALUES (?, ?, ?, ?)
-            """, (fecha_grabacion, tarea["titulo"], drive_url, observaciones))
+            """, (
+                fecha_grabacion,
+                normalizar_nombre_evento_biblioteca(tarea["titulo"]),
+                drive_url,
+                observaciones,
+            ))
             biblioteca_id = cursor_biblioteca.lastrowid
         biblioteca_conn.commit()
 
@@ -4210,31 +4650,26 @@ def exportar_documentos_excel():
 
 # ================= MÓDULO: ANALISTA DE CONEXIONES DOCUMENTALES =================
 def render_analista_documental(answer=None, question="", page_error=None):
-    servicios = graph_rag_check_services()
-    documentos = []
-    relaciones = []
-    if servicios["neo4j"]:
+    """Renderiza el módulo de Analista Documental usando SQLite y Gemini."""
+    conn = get_db()
+    cfg = obtener_configuracion_analista(conn)
+    documentos, relaciones = listar_mapa_documental(conn)
+    conn.close()
+
+    carpeta = cfg["temp_dir"]
+    carpeta_existe = os.path.isdir(carpeta)
+    pdfs_en_temp = 0
+    if carpeta_existe:
         try:
-            documentos, relaciones = graph_rag_list_data(
-                session.get("usuario_id"),
-                is_admin=session.get("rol") == "ADMIN",
-            )
-            relacionados = {
-                document_id
-                for relacion in relaciones
-                for document_id in (
-                    relacion["source_id"],
-                    relacion["target_id"],
-                )
-            }
-            for documento in documentos:
-                documento["isolated"] = documento["id"] not in relacionados
-        except GraphRAGError as error:
-            servicios["messages"].append(str(error))
+            pdfs_en_temp = sum(1 for f in os.listdir(carpeta) if f.lower().endswith(".pdf"))
+        except OSError:
+            pdfs_en_temp = 0
+
     return render_template(
         "analista_documental.html",
-        servicios=servicios,
-        source_dir=GRAPHRAG_SOURCE_DIR,
+        config_analista=cfg,
+        carpeta_existe=carpeta_existe,
+        pdfs_en_temp=pdfs_en_temp,
         documentos=documentos,
         relaciones=relaciones,
         answer=answer,
@@ -4243,7 +4678,8 @@ def render_analista_documental(answer=None, question="", page_error=None):
         graph_stats={
             "documents": len(documentos),
             "connections": len(relaciones),
-            "isolated": sum(1 for documento in documentos if documento.get("isolated")),
+            "isolated": sum(1 for d in documentos if d.get("isolated")),
+            "archivados": sum(1 for d in documentos if d.get("estado_archivo") == "ARCHIVO_BORRADO_TEMP"),
         },
     )
 
@@ -4254,82 +4690,74 @@ def analista_documental():
     return render_analista_documental()
 
 
-@app.route(
-    "/analista-documental/documento/<document_id>/contenido",
-    methods=["GET"],
-)
+@app.route("/analista-documental/configurar", methods=["POST"])
+@permiso_requerido("documentaria", "modificar")
+def configurar_analista_documental():
+    if session.get("rol") != "ADMIN":
+        flash("Solo los administradores pueden cambiar la configuración del Analista Documental.", "danger")
+        return redirect(url_for("analista_documental"))
+
+    temp_dir = request.form.get("temp_dir", "").strip()
+    gemini_key = request.form.get("gemini_api_key", "").strip()
+    conn = get_db()
+    guardar_configuracion_analista(conn, temp_dir=temp_dir, gemini_api_key=gemini_key or None)
+    conn.close()
+    flash("Configuración del Analista Documental actualizada.", "success")
+    return redirect(url_for("analista_documental"))
+
+
+@app.route("/analista-documental/documento/<int:document_id>/contenido", methods=["GET"])
 @permiso_requerido("documentaria", "ver")
 def contenido_documento_graph_rag(document_id):
-    try:
-        documento = graph_rag_get_document_content(
-            document_id,
-            session.get("usuario_id"),
-            is_admin=session.get("rol") == "ADMIN",
-        )
-    except GraphRAGError as error:
-        return jsonify(error=str(error)), 503
-    if documento is None:
-        return jsonify(error="No se encontró el documento o no tiene acceso."), 404
-    return jsonify(documento)
+    conn = get_db()
+    row = conn.execute("SELECT * FROM analista_documentos WHERE id = ?", (document_id,)).fetchone()
+    conn.close()
+    if row is None:
+        return jsonify(error="No se encontró el documento."), 404
+    doc = dict(row)
+    return jsonify(doc)
 
 
-@app.route(
-    "/analista-documental/documento/<document_id>/analizar",
-    methods=["POST"],
-)
-@permiso_requerido("documentaria", "ver")
-def analizar_documento_graph_rag(document_id):
-    try:
-        documento = graph_rag_get_document_content(
-            document_id,
-            session.get("usuario_id"),
-            is_admin=session.get("rol") == "ADMIN",
-        )
-        if documento is None:
-            return jsonify(error="No se encontró el documento o no tiene acceso."), 404
-        if not documento["content"]:
-            return jsonify(
-                error="El documento no tiene texto extraíble; requiere OCR antes del análisis."
-            ), 422
-        analisis = graph_rag_analyze_document_content(documento)
-    except GraphRAGError as error:
-        return jsonify(error=str(error)), 503
-    return jsonify(analisis)
+@app.route("/analista-documental/documento/<int:document_id>/eliminar", methods=["POST"])
+@permiso_requerido("documentaria", "eliminar")
+def eliminar_documento_analista(document_id):
+    conn = get_db()
+    conn.execute("DELETE FROM analista_documentos WHERE id = ?", (document_id,))
+    conn.commit()
+    conn.close()
+    flash("Registro documental eliminado del historial.", "success")
+    return redirect(url_for("analista_documental"))
 
 
 @app.route("/analista-documental/procesar", methods=["POST"])
 @permiso_requerido("documentaria", "modificar")
 def procesar_documentos_graph_rag():
+    conn = get_db()
     try:
-        resultado = graph_rag_process_documents(
-            session.get("usuario_id"),
-            GRAPHRAG_SOURCE_DIR,
-            after_path=session.get("graph_rag_cursor"),
-        )
-    except GraphRAGError as error:
-        return render_analista_documental(page_error=str(error)), 503
+        resultado = sincronizar_y_analizar_carpeta(conn, session.get("usuario_id"))
+    except AnalistaDocumentalError as error:
+        conn.close()
+        return render_analista_documental(page_error=str(error)), 400
+    conn.close()
 
-    procesados = len(resultado["processed"])
-    omitidos = len(resultado["skipped"])
+    procesados = len(resultado["procesados"])
+    omitidos = resultado["omitidos"]
+    errores = len(resultado["errores"])
     flash(
-        f"Análisis terminado: {procesados} documento(s) analizado(s), "
-        f"{omitidos} ya estaban actualizados y "
-        f"{len(resultado['errors'])} con errores.",
-        "success" if not resultado["errors"] else "warning",
+        f"Análisis completado: {procesados} PDF(s) nuevo(s)/actualizado(s), "
+        f"{omitidos} ya estaban guardados en BD y {errores} con error. "
+        f"(PDFs en TEMP: {resultado['total_en_temp']}).",
+        "success" if not errores else "warning",
     )
-    if resultado.get("pending"):
-        session["graph_rag_cursor"] = resultado.get("cursor", "")
+    if resultado.get("pendientes"):
         flash(
-            f"Quedan {resultado['pending']} documento(s) para las siguientes ejecuciones.",
+            f"Quedan {resultado['pendientes']} PDF(s) pendientes; vuelve a pulsar 'Analizar PDFs de carpeta TEMP' para continuar.",
             "info",
         )
-    else:
-        session.pop("graph_rag_cursor", None)
-    for item in resultado["processed"]:
-        if item.get("warning"):
-            flash(f"{item['name']}: {item['warning']}", "warning")
-    for item in resultado["errors"][:5]:
-        flash(f"{item['name']}: {item['error']}", "danger")
+    for warn in resultado.get("advertencias", [])[:5]:
+        flash(warn, "warning")
+    for err in resultado.get("errores", [])[:5]:
+        flash(f"{err['nombre']}: {err['error']}", "danger")
     return redirect(url_for("analista_documental"))
 
 
@@ -4337,17 +4765,13 @@ def procesar_documentos_graph_rag():
 @permiso_requerido("documentaria", "ver")
 def consultar_graph_rag():
     question = request.form.get("pregunta", "")
+    conn = get_db()
     try:
-        answer = graph_rag_answer_question(
-            question,
-            session.get("usuario_id"),
-            is_admin=session.get("rol") == "ADMIN",
-        )
-    except GraphRAGError as error:
-        return render_analista_documental(
-            question=question,
-            page_error=str(error),
-        ), 503
+        answer = responder_pregunta_documentos(conn, question)
+    except AnalistaDocumentalError as error:
+        conn.close()
+        return render_analista_documental(question=question, page_error=str(error)), 400
+    conn.close()
     return render_analista_documental(answer=answer, question=question)
 
 
@@ -4363,6 +4787,7 @@ def ver_actividades():
     mostrar_tareas_vencidas = session.pop("abrir_tareas_vencidas", False)
     conn = get_db()
     ensure_apowerrec_schema(conn)
+    asegurar_tarea_mensual_backup_nas(conn, session.get("usuario_id"))
     cursor = conn.cursor()
 
     propietario_sql, propietario_params = filtro_propietario()
@@ -5200,9 +5625,16 @@ def prestamos_hub():
     tokens = cursor.execute("SELECT COUNT(*) AS total, SUM(CASE WHEN estado='EN PRESTAMO' THEN 1 ELSE 0 END) AS prestados FROM equipos WHERE categoria='TOKENS'").fetchone()
     informaticos = cursor.execute("SELECT COUNT(*) AS total, SUM(CASE WHEN estado='EN PRESTAMO' THEN 1 ELSE 0 END) AS prestados FROM equipos WHERE categoria='INFORMATICOS'").fetchone()
     mobiliario = cursor.execute("SELECT COUNT(*) AS total, SUM(CASE WHEN estado='EN PRESTAMO' THEN 1 ELSE 0 END) AS prestados FROM equipos WHERE categoria='MOBILIARIO'").fetchone()
+    trabajadores = cursor.execute("""
+        SELECT id, dni, cargo,
+               TRIM(COALESCE(nombres, '') || ' ' || COALESCE(apellido_paterno, '') || ' ' || COALESCE(apellido_materno, '')) AS nombre_completo
+        FROM trabajadores
+        WHERE activo = 1
+        ORDER BY apellido_paterno ASC, apellido_materno ASC, nombres ASC
+    """).fetchall()
     conn.close()
 
-    return render_template("prestamos_hub.html", moviles=moviles, tokens=tokens, informaticos=informaticos, mobiliario=mobiliario)
+    return render_template("prestamos_hub.html", moviles=moviles, tokens=tokens, informaticos=informaticos, mobiliario=mobiliario, trabajadores=trabajadores)
 
 # ================= VISTA DE CADA SUBMÓDULO DE PRÉSTAMO =================
 @app.route("/prestamos/<categoria>")
@@ -5279,9 +5711,11 @@ def api_buscar_equipo_codigo(codigo):
         """
         SELECT e.id, e.codigo_margesi, e.codigo_interno, e.categoria,
                e.descripcion, e.tipo_equipo, e.marca, e.modelo,
-               e.serie_medidas, e.numero_serie, e.estado, p.id AS prestamo_id
+               e.serie_medidas, e.numero_serie, e.estado, p.id AS prestamo_id,
+               COALESCE(s.estado_existencia, 'PENDIENTE') AS supervision_estado
         FROM equipos e
         LEFT JOIN prestamos p ON e.id = p.equipo_id AND p.estado = 'ACTIVO'
+        LEFT JOIN supervision_inventario s ON s.equipo_id = e.id
         WHERE e.codigo_margesi = ? OR e.codigo_interno = ?
         LIMIT 1
         """,
@@ -5301,7 +5735,8 @@ def api_buscar_equipo_codigo(codigo):
         "modelo": equipo["modelo"] or "",
         "serie": equipo["serie_medidas"] or equipo["numero_serie"] or "",
         "estado": equipo["estado"],
-        "prestamo_id": equipo["prestamo_id"]
+        "prestamo_id": equipo["prestamo_id"],
+        "supervision_estado": equipo["supervision_estado"],
     })
 
 
@@ -5639,79 +6074,44 @@ def subir_equipos_excel():
         flash("Formato inválido. Debe ser un archivo Excel (.xlsx).", "danger")
     return redirect(request.referrer or url_for("prestamos_hub"))
 
-@app.route("/prestar", methods=["POST"])
-@app.route("/prestamos/nuevo", methods=["POST"])
-@permiso_requerido("prestamos", "modificar")
-@login_required
-def prestar_equipo():
-    equipo_id_raw = request.form.get("equipo_id", "").strip()
-    trabajador_id_raw = request.form.get("trabajador_id", "").strip()
-    observaciones = request.form.get("observaciones_entrega", request.form.get("observaciones", "")).strip()
+def _ejecutar_prestamo_individual(cursor, eq, tr, observaciones):
+    """Valida, genera acta Word y registra un préstamo individual sobre un cursor activo.
 
-    if not re.fullmatch(r"[0-9]+", equipo_id_raw) or not re.fullmatch(r"[0-9]+", trabajador_id_raw):
-        flash("Debe seleccionar el bien y el trabajador antes de confirmar el préstamo.", "warning")
-        return redirect(request.referrer or url_for("prestamos_hub"))
-    equipo_id = int(equipo_id_raw)
-    trabajador_id = int(trabajador_id_raw)
-    if equipo_id <= 0 or trabajador_id <= 0:
-        flash("El bien o el trabajador seleccionado no es válido.", "warning")
-        return redirect(request.referrer or url_for("prestamos_hub"))
-
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("BEGIN IMMEDIATE")
-
-    eq = cursor.execute("SELECT * FROM equipos WHERE id = ?", (equipo_id,)).fetchone()
-    tr = cursor.execute("SELECT * FROM trabajadores WHERE id = ?", (trabajador_id,)).fetchone()
-
-    if not eq or not tr:
-        conn.close()
-        flash("No se pudo encontrar el bien o el trabajador seleccionado. Intente nuevamente.", "danger")
-        return redirect(request.referrer or url_for("prestamos_hub"))
-
+    Retorna ``(acta_generada, nombre_archivo)`` o lanza ``ValueError`` si hay conflicto.
+    """
     if eq["estado"] != "EN ALMACEN":
-        conn.close()
-        flash("El bien seleccionado ya no está disponible en almacén.", "warning")
-        return redirect(request.referrer or url_for("prestamos_hub"))
+        cod_err = eq["codigo_margesi"] or eq["codigo_interno"] or eq["id"]
+        raise ValueError(f"El bien {cod_err} ya no está disponible en almacén.")
 
+    trabajador_id = tr["id"]
     celular_equipo = (eq["celular_institucional"] or "").strip()
     if eq["categoria"] == "MOVILES" and celular_equipo:
-        try:
-            celular_equipo = validar_numero_contacto(
-                celular_equipo, "El celular institucional del bien"
-            )
-        except ValueError as error:
-            conn.close()
-            flash(
-                f"{error} Corrija el número del bien antes de asignarlo.",
-                "danger",
-            )
-            return redirect(request.referrer or url_for("prestamos_hub"))
+        celular_equipo = validar_numero_contacto(
+            celular_equipo, "El celular institucional del bien"
+        )
         trabajador_con_celular = buscar_trabajador_con_celular(
             cursor, celular_equipo, trabajador_id
         )
         if trabajador_con_celular:
-            nombre = " ".join((
+            nombre_dup = " ".join((
                 trabajador_con_celular["nombres"],
                 trabajador_con_celular["apellido_paterno"],
                 trabajador_con_celular["apellido_materno"],
             )).strip()
-            conn.close()
-            flash(
-                f"El celular {celular_equipo} ya está registrado para {nombre} "
-                f"(DNI {trabajador_con_celular['dni']}).",
-                "danger",
+            raise ValueError(
+                f"El celular {celular_equipo} ya está registrado para {nombre_dup} "
+                f"(DNI {trabajador_con_celular['dni']})."
             )
-            return redirect(request.referrer or url_for("prestamos_hub"))
 
     fecha_actual = datetime.now().strftime("%d/%m/%Y %H:%M")
     cod_mostrar = eq["codigo_margesi"] or eq["codigo_interno"] or "EQ"
-    nombre_archivo = secure_filename(f"Acta_{cod_mostrar}_{tr['dni']}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.docx")
+    nombre_archivo = secure_filename(
+        f"Acta_{cod_mostrar}_{tr['dni']}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.docx"
+    )
     ruta_salida = os.path.join(ACTAS_FOLDER, nombre_archivo)
 
     plantilla = "entrega_celular.docx" if eq["categoria"] == "MOVILES" else "entrega_general.docx"
     ruta_plantilla = os.path.join(PLANTILLAS_FOLDER, plantilla)
-
     nombre_completo = f"{tr['nombres']} {tr['apellido_paterno']} {tr['apellido_materno']}".strip()
 
     datos_word = {
@@ -5745,7 +6145,7 @@ def prestar_equipo():
         "{{FECHA_PRESTAMO}}": fecha_actual,
         "{{FECHA}}": fecha_actual,
         "{{OBSERVACIONES}}": observaciones,
-        "{{OBSERVACION}}": observaciones
+        "{{OBSERVACION}}": observaciones,
     }
 
     acta_generada = False
@@ -5755,26 +6155,130 @@ def prestar_equipo():
             acta_generada = True
         except Exception:
             nombre_archivo = None
+    else:
+        nombre_archivo = None
 
     cursor.execute("""
         INSERT INTO prestamos (equipo_id, trabajador_id, fecha_prestamo, estado, observaciones_entrega, archivo_acta_entrega)
         VALUES (?, ?, CURRENT_TIMESTAMP, 'ACTIVO', ?, ?)
-    """, (equipo_id, trabajador_id, observaciones, nombre_archivo))
+    """, (eq["id"], trabajador_id, observaciones, nombre_archivo))
 
-    cursor.execute("UPDATE equipos SET estado = 'EN PRESTAMO' WHERE id = ?", (equipo_id,))
+    cursor.execute("UPDATE equipos SET estado = 'EN PRESTAMO' WHERE id = ?", (eq["id"],))
     if eq["categoria"] == "MOVILES" and celular_equipo:
         cursor.execute("""
             UPDATE trabajadores
             SET celular_institucional = ?, celular_institucional_normalizado = ?
             WHERE id = ?
         """, (celular_equipo, normalizar_numero_celular(celular_equipo), trabajador_id))
+
+    return acta_generada, nombre_archivo
+
+
+@app.route("/prestar", methods=["POST"])
+@app.route("/prestamos/nuevo", methods=["POST"])
+@permiso_requerido("prestamos", "modificar")
+@login_required
+def prestar_equipo():
+    equipo_id_raw = request.form.get("equipo_id", "").strip()
+    trabajador_id_raw = request.form.get("trabajador_id", "").strip()
+    observaciones = request.form.get("observaciones_entrega", request.form.get("observaciones", "")).strip()
+
+    if not re.fullmatch(r"[0-9]+", equipo_id_raw) or not re.fullmatch(r"[0-9]+", trabajador_id_raw):
+        flash("Debe seleccionar el bien y el trabajador antes de confirmar el préstamo.", "warning")
+        return redirect(request.referrer or url_for("prestamos_hub"))
+    equipo_id = int(equipo_id_raw)
+    trabajador_id = int(trabajador_id_raw)
+    if equipo_id <= 0 or trabajador_id <= 0:
+        flash("El bien o el trabajador seleccionado no es válido.", "warning")
+        return redirect(request.referrer or url_for("prestamos_hub"))
+
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("BEGIN IMMEDIATE")
+
+    eq = cursor.execute("SELECT * FROM equipos WHERE id = ?", (equipo_id,)).fetchone()
+    tr = cursor.execute("SELECT * FROM trabajadores WHERE id = ?", (trabajador_id,)).fetchone()
+
+    if not eq or not tr:
+        conn.close()
+        flash("No se pudo encontrar el bien o el trabajador seleccionado. Intente nuevamente.", "danger")
+        return redirect(request.referrer or url_for("prestamos_hub"))
+
+    try:
+        acta_generada, _ = _ejecutar_prestamo_individual(cursor, eq, tr, observaciones)
+    except ValueError as error:
+        conn.rollback()
+        conn.close()
+        flash(str(error), "danger")
+        return redirect(request.referrer or url_for("prestamos_hub"))
+
     conn.commit()
     conn.close()
-
+    nombre_completo = f"{tr['nombres']} {tr['apellido_paterno']} {tr['apellido_materno']}".strip()
     if acta_generada:
         flash(f"Préstamo registrado para {nombre_completo}.", "success")
     else:
         flash(f"Préstamo registrado para {nombre_completo}, pero no se pudo generar el acta Word.", "warning")
+    return redirect(request.referrer or url_for("prestamos_hub"))
+
+
+@app.route("/prestamos/multiple", methods=["POST"])
+@permiso_requerido("prestamos", "modificar")
+@login_required
+def prestar_equipos_multiples():
+    """Registra préstamos múltiples de varios bienes seleccionados a un solo trabajador."""
+    trabajador_id_raw = request.form.get("trabajador_id", "").strip()
+    observaciones = request.form.get("observaciones_entrega", "").strip()
+    raw_ids = request.form.getlist("equipo_ids")
+
+    equipo_ids = []
+    vistos = set()
+    for val in raw_ids:
+        v = str(val or "").strip()
+        if re.fullmatch(r"[0-9]+", v) and int(v) > 0 and int(v) not in vistos:
+            vistos.add(int(v))
+            equipo_ids.append(int(v))
+
+    if not equipo_ids:
+        flash("Debe marcar al menos un bien disponible en el checklist.", "warning")
+        return redirect(request.referrer or url_for("prestamos_hub"))
+    if not re.fullmatch(r"[0-9]+", trabajador_id_raw) or int(trabajador_id_raw) <= 0:
+        flash("Debe seleccionar al trabajador custodio.", "warning")
+        return redirect(request.referrer or url_for("prestamos_hub"))
+
+    trabajador_id = int(trabajador_id_raw)
+    conn = get_db()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("BEGIN IMMEDIATE")
+        tr = cursor.execute("SELECT * FROM trabajadores WHERE id = ? AND activo = 1", (trabajador_id,)).fetchone()
+        if not tr:
+            conn.rollback()
+            flash("El trabajador seleccionado no existe o está inactivo.", "danger")
+            return redirect(request.referrer or url_for("prestamos_hub"))
+
+        actas_ok = 0
+        for eq_id in equipo_ids:
+            eq = cursor.execute("SELECT * FROM equipos WHERE id = ?", (eq_id,)).fetchone()
+            if not eq:
+                raise ValueError(f"El bien ID {eq_id} no existe.")
+            acta_gen, _ = _ejecutar_prestamo_individual(cursor, eq, tr, observaciones)
+            if acta_gen:
+                actas_ok += 1
+
+        conn.commit()
+        nombre_completo = f"{tr['nombres']} {tr['apellido_paterno']} {tr['apellido_materno']}".strip()
+        flash(
+            f"Préstamo múltiple registrado: {len(equipo_ids)} bien(es) asignado(s) a {nombre_completo} "
+            f"(actas Word generadas: {actas_ok}).",
+            "success",
+        )
+    except ValueError as error:
+        conn.rollback()
+        flash(str(error), "danger")
+    finally:
+        conn.close()
+
     return redirect(request.referrer or url_for("prestamos_hub"))
 
 @app.route("/devolver", methods=["GET", "POST"])
@@ -5936,15 +6440,15 @@ def devolver_equipo():
                 "{{OBSERVACIONES_RECEPCION}}": obs_dev or "Sin observaciones.",
                 "{{FIRMA_DEVUELVE}}": (
                     "ENTREGA / DEVUELVE CONFORME\n____________________________________\n"
-                    f"Apellidos y nombres: {nombre_completo}\nDNI N°: {prestamo['dni'] or ''}"
+                    f"Nombres y apellidos: {nombre_completo}\nDNI N°: {prestamo['dni'] or ''}"
                 ),
                 "{{FIRMA_RECIBE}}": (
                     "RECIBÍ CONFORME (UTI)\n____________________________________\n"
-                    f"Apellidos y nombres:\n{recibe_nombre}\nDNI N°: {recibe_dni}"
+                    f"Nombres y apellidos:\n{recibe_nombre}\nDNI N°: {recibe_dni}"
                 ),
                 "{{FIRMA_COORDINADOR}}": (
                     "RECEPCIÓN JEFA/E O COORDINADOR/RA\n____________________________________\n"
-                    f"Apellidos y nombres:\n{coordinador_nombre}\nDNI N°: {coordinador_dni}"
+                    f"Nombres y apellidos:\n{coordinador_nombre}\nDNI N°: {coordinador_dni}"
                 ),
             }
             ruta_plantilla = os.path.join(PLANTILLAS_FOLDER, "formato_devolucion_movil.docx")
@@ -6567,9 +7071,39 @@ def eliminar_trabajador(trabajador_id):
 @login_required
 def cambiar_estado_trabajador(trabajador_id):
     conn = get_db()
-    trabajador = conn.execute("SELECT activo FROM trabajadores WHERE id = ?", (trabajador_id,)).fetchone()
+    trabajador = conn.execute(
+        """
+        SELECT activo, celular_institucional_normalizado
+        FROM trabajadores
+        WHERE id = ?
+        """,
+        (trabajador_id,),
+    ).fetchone()
     if trabajador:
         nuevo_estado = 0 if trabajador["activo"] else 1
+        if nuevo_estado == 1 and trabajador["celular_institucional_normalizado"]:
+            conflicto = conn.execute(
+                """
+                SELECT nombres, apellido_paterno, apellido_materno
+                FROM trabajadores
+                WHERE activo = 1
+                  AND id != ?
+                  AND celular_institucional_normalizado = ?
+                LIMIT 1
+                """,
+                (trabajador_id, trabajador["celular_institucional_normalizado"]),
+            ).fetchone()
+            if conflicto:
+                nombre = " ".join(
+                    conflicto[campo] or ""
+                    for campo in ("nombres", "apellido_paterno", "apellido_materno")
+                ).strip()
+                conn.close()
+                flash(
+                    f"No se puede reactivar al trabajador: el celular institucional ya está asignado a {nombre}.",
+                    "warning",
+                )
+                return redirect(url_for("ver_trabajadores"))
         conn.execute("UPDATE trabajadores SET activo = ? WHERE id = ?", (nuevo_estado, trabajador_id))
         conn.commit()
         flash("Trabajador activado correctamente." if nuevo_estado else "Trabajador trasladado a Trabajadores Antiguos.", "success")
@@ -6657,7 +7191,7 @@ def exportar_trabajadores_excel():
 
 TRABAJADORES_EXPORTABLES = {
     "dni": ("DNI", "dni"),
-    "nombre": ("APELLIDOS Y NOMBRES", "nombre"),
+    "nombre": ("NOMBRES Y APELLIDOS", "nombre"),
     "cargo": ("CARGO", "cargo"),
     "tipo_contrato": ("TIPO DE CONTRATO", "tipo_contrato"),
     "telefono": ("TELÉFONO", "telefono"),
@@ -6670,7 +7204,7 @@ TRABAJADORES_EXPORTABLES = {
 
 def valor_exportacion_trabajador(fila, campo):
     if campo == "nombre":
-        return " ".join(filter(None, [fila["apellido_paterno"], fila["apellido_materno"], fila["nombres"]]))
+        return " ".join(filter(None, [fila["nombres"], fila["apellido_paterno"], fila["apellido_materno"]]))
     if campo == "fecha_nacimiento":
         return formatear_solo_fecha(fila[campo])
     return str(fila[campo] or "")
@@ -6756,6 +7290,259 @@ def exportar_trabajadores_pdf():
     buffer.seek(0)
     nombre_descarga = f"Reporte_Personal_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
     return send_file(buffer, as_attachment=True, download_name=nombre_descarga, mimetype="application/pdf")
+
+@app.route("/trabajadores/reporte-bienes", methods=["GET", "POST"])
+@permiso_requerido("prestamos", "ver")
+@login_required
+def reporte_bienes_trabajador():
+    """Genera reporte (PDF, Excel o JPG) de todos los bienes asignados a un trabajador."""
+    CAMPOS_REPORTE = [
+        ("categoria", "Categoría"),
+        ("codigo_margesi", "Código Margesí"),
+        ("descripcion", "Descripción / Bien"),
+        ("marca", "Marca"),
+        ("modelo", "Modelo"),
+        ("serie", "Serie / IMEI"),
+        ("celular_institucional", "Celular Institucional"),
+        ("estado_conservacion", "Estado Físico"),
+        ("sede", "Sede"),
+        ("ubicacion_cad", "Ubicación CAD (Piso / Ambiente)"),
+        ("fecha_prestamo", "Fecha de Entrega"),
+        ("observaciones_entrega", "Observaciones"),
+    ]
+    mapa_campos = dict(CAMPOS_REPORTE)
+
+    datos_req = request.form if request.method == "POST" else request.args
+    trabajador_id_raw = str(datos_req.get("trabajador_id") or "").strip()
+    fecha_entrega = str(datos_req.get("fecha_entrega") or "").strip()
+    formato = str(datos_req.get("formato") or "pdf").strip().lower()
+    if formato not in ("pdf", "excel", "jpg"):
+        formato = "pdf"
+
+    campos_sel = [c for c in datos_req.getlist("campos") if c in mapa_campos]
+    if not campos_sel:
+        campos_sel = [k for k, _ in CAMPOS_REPORTE]
+
+    if not trabajador_id_raw.isdigit() or int(trabajador_id_raw) <= 0:
+        flash("Debe seleccionar un trabajador válido para generar el reporte.", "warning")
+        return redirect(request.referrer or url_for("trabajadores"))
+
+    if fecha_entrega:
+        try:
+            fecha_validada = datetime.strptime(fecha_entrega, "%Y-%m-%d")
+            if fecha_validada.strftime("%Y-%m-%d") != fecha_entrega:
+                raise ValueError
+        except ValueError:
+            flash("Ingrese una fecha de entrega válida.", "warning")
+            return redirect(request.referrer or url_for("trabajadores"))
+
+    trabajador_id = int(trabajador_id_raw)
+    conn = get_db()
+    tr = conn.execute("SELECT * FROM trabajadores WHERE id = ?", (trabajador_id,)).fetchone()
+    if not tr:
+        conn.close()
+        flash("El trabajador seleccionado no existe.", "danger")
+        return redirect(request.referrer or url_for("trabajadores"))
+
+    consulta_filas = """
+        SELECT e.categoria,
+               COALESCE(NULLIF(TRIM(e.codigo_margesi), ''), e.codigo_interno, '-') AS codigo_margesi,
+               COALESCE(NULLIF(TRIM(e.descripcion), ''), e.tipo_equipo, '-') AS descripcion,
+               COALESCE(NULLIF(TRIM(e.marca), ''), '-') AS marca,
+               COALESCE(NULLIF(TRIM(e.modelo), ''), '-') AS modelo,
+               COALESCE(NULLIF(TRIM(e.serie_medidas), ''), NULLIF(TRIM(e.numero_serie), ''), '-') AS serie,
+               COALESCE(NULLIF(TRIM(e.celular_institucional), ''), '-') AS celular_institucional,
+               COALESCE(NULLIF(TRIM(e.estado_conservacion), ''), 'BUENO') AS estado_conservacion,
+               COALESCE(NULLIF(TRIM(e.sede), ''), 'ABANCAY') AS sede,
+               CASE
+                   WHEN u.en_plano = 1 THEN 'Piso ' || u.piso || COALESCE(' - ' || NULLIF(TRIM(u.ambiente), ''), '')
+                   ELSE 'Sin ubicar en CAD'
+               END AS ubicacion_cad,
+               COALESCE(p.fecha_prestamo, '-') AS fecha_prestamo,
+               COALESCE(NULLIF(TRIM(p.observaciones_entrega), ''), '-') AS observaciones_entrega
+        FROM prestamos p
+        JOIN equipos e ON e.id = p.equipo_id
+        LEFT JOIN bienes_patrimoniales_ubicaciones u ON u.equipo_id = e.id
+        WHERE p.trabajador_id = ? AND p.estado = 'ACTIVO'
+    """
+    parametros_filas = [trabajador_id]
+    if fecha_entrega:
+        consulta_filas += " AND date(p.fecha_prestamo) = date(?)"
+        parametros_filas.append(fecha_entrega)
+    consulta_filas += " ORDER BY e.categoria ASC, e.descripcion ASC"
+    filas = conn.execute(consulta_filas, parametros_filas).fetchall()
+    conn.close()
+
+    nombre_trab = f"{tr['nombres']} {tr['apellido_paterno']} {tr['apellido_materno']}".strip()
+    tipo_acta = normalizar_tipo_acta(datos_req) or "entrega"
+    titulo = obtener_titulo_acta(tipo_acta)
+    filtro_fecha = (
+        f"  |  Fecha de entrega: {datetime.strptime(fecha_entrega, '%Y-%m-%d').strftime('%d/%m/%Y')}"
+        if fecha_entrega else ""
+    )
+    subtitulo = (
+        f"Trabajador: {nombre_trab.upper()}  |  DNI: {tr['dni']}  |  "
+        f"Cargo: {tr['cargo'] or '-'}  |  Total bienes: {len(filas)}{filtro_fecha}"
+    )
+    prefijo_archivo = "Acta_Devolucion" if tipo_acta == "devolucion" else "Acta_Entrega"
+    firmantes = parsear_firmantes(datos_req)
+    firmantes[2] = {
+        "nombre": nombre_trab,
+        "dni": str(tr["dni"] or ""),
+    }
+    headers = ["N°"] + [mapa_campos[c] for c in campos_sel]
+    rows_export = []
+    for idx, f in enumerate(filas, start=1):
+        rows_export.append([str(idx)] + [str(f[c] or "-") for c in campos_sel])
+
+    if not rows_export:
+        mensaje_vacio = (
+            "Sin bienes asignados para la fecha seleccionada"
+            if fecha_entrega else "Sin bienes asignados actualmente"
+        )
+        rows_export = [["-"] + [mensaje_vacio if i == 0 else "-" for i in range(len(campos_sel))]]
+
+    if formato == "excel":
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Bienes Asignados"
+        row_offset = agregar_encabezado_pae_excel(ws, len(headers))
+        r_title = row_offset + 1
+        r_sub = row_offset + 2
+        r_head = row_offset + 3
+
+        ws.merge_cells(start_row=r_title, start_column=1, end_row=r_title, end_column=len(headers))
+        ws.cell(row=r_title, column=1, value=titulo)
+        ws.cell(row=r_title, column=1).font = Font(name="Calibri", size=12, bold=True, color="FFFFFF")
+        ws.cell(row=r_title, column=1).fill = PatternFill(start_color="1F4E79", end_color="1F4E79", fill_type="solid")
+        ws.cell(row=r_title, column=1).alignment = Alignment(horizontal="center", vertical="center")
+        ws.row_dimensions[r_title].height = 26
+
+        ws.merge_cells(start_row=r_sub, start_column=1, end_row=r_sub, end_column=len(headers))
+        ws.cell(row=r_sub, column=1, value=f"{subtitulo}  |  Generado: {datetime.now().strftime('%d/%m/%Y %H:%M')}")
+        ws.cell(row=r_sub, column=1).font = Font(name="Calibri", size=10, italic=True, color="1F4E79")
+        ws.cell(row=r_sub, column=1).alignment = Alignment(horizontal="center", vertical="center")
+
+        for c_num, h_txt in enumerate(headers, start=1):
+            cell = ws.cell(row=r_head, column=c_num, value=h_txt)
+            cell.fill = PatternFill(start_color="244062", end_color="244062", fill_type="solid")
+            cell.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+
+        cur_row = r_head + 1
+        for r in rows_export:
+            for c_num, val in enumerate(r, start=1):
+                ws.cell(row=cur_row, column=c_num, value=val)
+            cur_row += 1
+
+        agregar_firmas_excel(ws, cur_row, len(headers), firmantes, tipo_acta)
+
+        for col in ws.columns:
+            col_letter = openpyxl.utils.get_column_letter(col[0].column)
+            max_len = max(len(str(cell.value or "")) for cell in col[r_head - 1:cur_row]) if cur_row >= r_head else 12
+            ws.column_dimensions[col_letter].width = min(max(max_len + 4, 12), 42)
+
+        buf = BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        return send_file(
+            buf,
+            as_attachment=True,
+            download_name=f"{prefijo_archivo}_{tr['dni']}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+    if formato == "pdf":
+        buf = BytesIO()
+        doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=22, rightMargin=22, topMargin=18, bottomMargin=20)
+        styles = getSampleStyleSheet()
+        t_style = ParagraphStyle("BT", parent=styles["Heading1"], fontSize=12, leading=15, textColor=colors.HexColor("#1F4E79"), spaceAfter=4)
+        s_style = ParagraphStyle("BS", parent=styles["Normal"], fontSize=8.5, leading=11, textColor=colors.HexColor("#475569"), spaceAfter=10)
+        h_style = ParagraphStyle("BH", parent=styles["Normal"], fontSize=7.5, leading=9.5, textColor=colors.white, fontName="Helvetica-Bold")
+        c_style = ParagraphStyle("BC", parent=styles["Normal"], fontSize=7.5, leading=9.5)
+
+        data = [[Paragraph(escape_xml(h), h_style) for h in headers]]
+        for r in rows_export:
+            data.append([Paragraph(escape_xml(val), c_style) for val in r])
+
+        usable_w = landscape(A4)[0] - 44
+        pesos = [0.45] + [1.1 for _ in campos_sel]
+        total_p = sum(pesos)
+        col_widths = [round((p / total_p) * usable_w, 1) for p in pesos]
+
+        table = Table(data, colWidths=col_widths, repeatRows=1)
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F4E79")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        story = []
+        agregar_encabezado_pae_pdf(story, usable_w)
+        story.extend([
+            Paragraph(escape_xml(titulo), t_style),
+            Paragraph(escape_xml(f"{subtitulo}  |  Generado: {datetime.now().strftime('%d/%m/%Y %H:%M')}"), s_style),
+            table,
+        ])
+        agregar_firmas_pdf(story, firmantes, usable_w, tipo_acta)
+        doc.build(story)
+        buf.seek(0)
+        return send_file(buf, as_attachment=True, download_name=f"{prefijo_archivo}_{tr['dni']}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf", mimetype="application/pdf")
+
+    # Formato JPG
+    num_cols = len(headers)
+    width = max(1400, min(2200, 185 * num_cols))
+    banner_h = altura_encabezado_pae_jpg(width)
+    header_h, table_head_h, row_h, footer_h = 92, 40, 36, 36
+    height = banner_h + header_h + table_head_h + (len(rows_export) * row_h) + ALTURA_BLOQUE_FIRMAS_JPG + footer_h
+    img = Image.new("RGB", (width, height), (248, 250, 252))
+    draw = ImageDraw.Draw(img)
+    pegar_encabezado_pae_jpg(img, width)
+    font_title = _cargar_fuente_pil(22, bold=True)
+    font_sub = _cargar_fuente_pil(14, bold=False)
+    font_head = _cargar_fuente_pil(13, bold=True)
+    font_cell = _cargar_fuente_pil(12, bold=False)
+
+    draw.rectangle([(0, banner_h), (width, banner_h + header_h)], fill=(31, 78, 121))
+    draw.text((24, banner_h + 14), titulo[:95], fill=(255, 255, 255), font=font_title)
+    draw.text((24, banner_h + 52), f"{subtitulo}  |  Generado: {datetime.now().strftime('%d/%m/%Y %H:%M')}"[:140], fill=(219, 234, 254), font=font_sub)
+
+    pesos = [0.45] + [1.1 for _ in campos_sel]
+    total_p = sum(pesos)
+    col_widths = [int((p / total_p) * (width - 24)) for p in pesos]
+
+    y = banner_h + header_h
+    draw.rectangle([(0, y), (width, y + table_head_h)], fill=(36, 64, 98))
+    x = 12
+    for h, cw in zip(headers, col_widths):
+        max_chars = max(4, int((cw - 10) / 8))
+        draw.text((x + 6, y + 11), h[:max_chars], fill=(255, 255, 255), font=font_head)
+        x += cw
+
+    y += table_head_h
+    for r_idx, row in enumerate(rows_export, start=1):
+        bg = (255, 255, 255) if r_idx % 2 == 1 else (241, 245, 249)
+        draw.rectangle([(0, y), (width, y + row_h)], fill=bg)
+        draw.line([(0, y + row_h - 1), (width, y + row_h - 1)], fill=(203, 213, 225), width=1)
+        x = 12
+        for val, cw in zip(row, col_widths):
+            txt = str(val or "-").strip()
+            max_chars = max(4, int((cw - 10) / 7))
+            if len(txt) > max_chars:
+                txt = txt[:max_chars - 1] + "…"
+            draw.text((x + 6, y + 9), txt, fill=(30, 41, 59), font=font_cell)
+            x += cw
+        y += row_h
+
+    dibujar_firmas_jpg(draw, width, y, firmantes, tipo_acta)
+    draw.text((24, height - 26), "SISGEMOSI - Unidad Territorial Apurímac - PAE", fill=(100, 116, 139), font=font_sub)
+    buf = BytesIO()
+    img.save(buf, format="JPEG", quality=95)
+    buf.seek(0)
+    return send_file(buf, as_attachment=True, download_name=f"{prefijo_archivo}_{tr['dni']}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jpg", mimetype="image/jpeg")
+
 
 @app.route("/importar-excel", methods=["POST"])
 @permiso_requerido("personal", "modificar")
@@ -7756,6 +8543,2549 @@ def exportar_equipos_excel(categoria):
         download_name=nombre_descarga,
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )
+
+
+# ════════════════════════════════════════════════════════════
+# MÓDULO DE MONITOREO E INVENTARIO DE RED LOCAL
+# ════════════════════════════════════════════════════════════
+
+_HEALTH_LABELS = {
+    "ok": "ÓPTIMO",
+    "warning": "LENTO / WI-FI DÉBIL",
+    "critical": "FALLA / INESTABLE",
+    "firewall": "FIREWALL (SIN PING)",
+}
+
+
+def _api_admin_guard():
+    if not session.get("usuario_id") or session.get("rol") != "ADMIN":
+        return jsonify(error="Acceso restringido: Se requieren permisos de Administrador."), 403
+    return None
+
+
+def _salud_etiqueta(health):
+    return _HEALTH_LABELS.get(str(health or "ok").lower(), "ÓPTIMO")
+
+
+def _validar_datos_dispositivo_red(data, conn):
+    ip_address = str(data.get("ip_address") or data.get("ip") or "").strip()
+    if not ip_address:
+        raise ValueError("La dirección IP es obligatoria.")
+
+    mac_raw = str(data.get("mac_address") or data.get("mac") or "").strip()
+    mac_norm = normalize_mac(mac_raw)
+    if mac_raw and mac_raw not in ("Desconocida", "Local / Sin MAC") and not mac_norm:
+        raise ValueError("La dirección MAC debe tener formato XX:XX:XX:XX:XX:XX.")
+
+    hostname = str(data.get("hostname") or "Sin nombre").strip() or "Sin nombre"
+    vendor = str(data.get("vendor") or "").strip()
+    if not vendor or vendor == "Red Local":
+        inferred_vendor, _ = infer_vendor_from_mac(mac_norm)
+        vendor = inferred_vendor
+
+    device_type = str(data.get("device_type") or "").strip()
+    if device_type not in NETWORK_DEVICE_TYPES:
+        device_type = infer_device_type(hostname, mac_norm, vendor)
+
+    trabajador_id_raw = str(data.get("trabajador_id") or "").strip()
+    trabajador_id = None
+    if trabajador_id_raw:
+        if not trabajador_id_raw.isdigit():
+            raise ValueError("El trabajador seleccionado no es válido.")
+        trabajador_id = int(trabajador_id_raw)
+        trabajador = conn.execute(
+            "SELECT id FROM trabajadores WHERE id = ? AND activo = 1",
+            (trabajador_id,),
+        ).fetchone()
+        if not trabajador:
+            raise ValueError("El trabajador seleccionado no existe o está inactivo.")
+
+    observaciones = str(data.get("observaciones") or "").strip()
+    last_status = str(data.get("last_status") or data.get("status") or "up").strip() or "up"
+    last_health = str(data.get("last_health") or data.get("health") or "ok").strip().lower()
+    if last_health not in _HEALTH_LABELS:
+        last_health = "ok"
+
+    lat_raw = data.get("last_latency_ms", data.get("latency_ms"))
+    try:
+        last_latency_ms = float(lat_raw) if lat_raw not in (None, "", "null") else None
+    except (TypeError, ValueError):
+        last_latency_ms = None
+
+    loss_raw = data.get("last_packet_loss", data.get("packet_loss", 0))
+    try:
+        last_packet_loss = max(0, min(100, int(loss_raw)))
+    except (TypeError, ValueError):
+        last_packet_loss = 0
+
+    return {
+        "ip_address": ip_address,
+        "mac_address": mac_norm,
+        "hostname": hostname,
+        "vendor": vendor,
+        "device_type": device_type,
+        "trabajador_id": trabajador_id,
+        "observaciones": observaciones,
+        "last_status": last_status,
+        "last_latency_ms": last_latency_ms,
+        "last_packet_loss": last_packet_loss,
+        "last_health": last_health,
+    }
+
+
+def _consultar_dispositivos_red(conn, tipo="", trabajador_id="", salud="", q=""):
+    query = """
+        SELECT d.*,
+               t.dni AS trabajador_dni,
+               t.cargo AS trabajador_cargo,
+               TRIM(COALESCE(t.nombres, '') || ' ' || COALESCE(t.apellido_paterno, '') || ' ' || COALESCE(t.apellido_materno, '')) AS trabajador_nombre
+        FROM dispositivos_red d
+        LEFT JOIN trabajadores t ON t.id = d.trabajador_id
+        WHERE 1=1
+    """
+    params = []
+    if tipo and tipo != "TODOS":
+        query += " AND d.device_type = ?"
+        params.append(tipo)
+    if trabajador_id == "SIN_ASIGNAR":
+        query += " AND d.trabajador_id IS NULL"
+    elif trabajador_id and str(trabajador_id).isdigit():
+        query += " AND d.trabajador_id = ?"
+        params.append(int(trabajador_id))
+    if salud and salud != "TODOS":
+        query += " AND d.last_health = ?"
+        params.append(salud)
+    if q:
+        like_q = f"%{normalizar_texto_busqueda(q)}%"
+        query += """
+            AND (
+                NORMALIZAR_BUSQUEDA(d.ip_address) LIKE ?
+                OR NORMALIZAR_BUSQUEDA(d.mac_address) LIKE ?
+                OR NORMALIZAR_BUSQUEDA(d.hostname) LIKE ?
+                OR NORMALIZAR_BUSQUEDA(d.vendor) LIKE ?
+                OR NORMALIZAR_BUSQUEDA(d.device_type) LIKE ?
+                OR NORMALIZAR_BUSQUEDA(COALESCE(d.observaciones, '')) LIKE ?
+                OR NORMALIZAR_BUSQUEDA(COALESCE(t.nombres, '')) LIKE ?
+                OR NORMALIZAR_BUSQUEDA(COALESCE(t.apellido_paterno, '')) LIKE ?
+                OR NORMALIZAR_BUSQUEDA(COALESCE(t.apellido_materno, '')) LIKE ?
+                OR NORMALIZAR_BUSQUEDA(COALESCE(t.dni, '')) LIKE ?
+            )
+        """
+        params.extend([like_q] * 10)
+
+    query += " ORDER BY COALESCE(t.apellido_paterno, 'ZZZZ'), d.device_type, d.ip_address"
+    rows = conn.execute(query, params).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        if not item.get("trabajador_id"):
+            item["trabajador_nombre"] = "Sin asignar"
+            item["trabajador_dni"] = "-"
+            item["trabajador_cargo"] = "-"
+        result.append(item)
+    return result
+
+
+@app.route("/red")
+@admin_required
+def monitor_red():
+    conn = get_db()
+    trabajadores = conn.execute("""
+        SELECT id, dni, nombres, apellido_paterno, apellido_materno, cargo
+        FROM trabajadores
+        WHERE activo = 1
+        ORDER BY apellido_paterno ASC, apellido_materno ASC, nombres ASC
+    """).fetchall()
+    dispositivos_guardados = _consultar_dispositivos_red(conn)
+    ultimo_speedtest = conn.execute("""
+        SELECT * FROM pruebas_velocidad_red ORDER BY id DESC LIMIT 1
+    """).fetchone()
+    conn.close()
+
+    try:
+        network_info = detect_local_network()
+        network_error = None
+    except Exception as exc:
+        network_info = {
+            "local_ip": "-",
+            "subnet_mask": "-",
+            "cidr": "-",
+            "gateway": "-",
+            "metodo": "No disponible",
+            "arp_deep_scan": False,
+        }
+        network_error = str(exc)
+
+    return render_template(
+        "red.html",
+        network_info=network_info,
+        network_error=network_error,
+        trabajadores=trabajadores,
+        dispositivos_guardados=dispositivos_guardados,
+        device_types=NETWORK_DEVICE_TYPES,
+        ultimo_speedtest=ultimo_speedtest,
+    )
+
+
+@app.route("/api/red/info")
+def api_red_info():
+    guard = _api_admin_guard()
+    if guard:
+        return guard
+    try:
+        return jsonify(detect_local_network())
+    except Exception as exc:
+        return jsonify(error=str(exc)), 500
+
+
+@app.route("/api/red/escanear")
+def api_red_escanear():
+    guard = _api_admin_guard()
+    if guard:
+        return guard
+    try:
+        net_info = detect_local_network()
+        scan_result = scan_local_network(net_info)
+    except Exception as exc:
+        return jsonify(error=str(exc)), 500
+
+    conn = get_db()
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    guardados = _consultar_dispositivos_red(conn)
+    por_mac = {d["mac_address"]: d for d in guardados if d.get("mac_address")}
+    por_ip = {d["ip_address"]: d for d in guardados if d.get("ip_address")}
+
+    enriched_devices = []
+    for dev in scan_result["devices"]:
+        mac_norm = dev.get("mac_normalized") or ""
+        existente = por_mac.get(mac_norm) if mac_norm else None
+        if not existente:
+            existente = por_ip.get(dev["ip"])
+
+        if existente:
+            nuevo_tipo = existente["device_type"]
+            if nuevo_tipo == "Por revisar" and dev["device_type"] != "Por revisar":
+                nuevo_tipo = dev["device_type"]
+            nuevo_vendor = existente["vendor"]
+            if not nuevo_vendor or nuevo_vendor == "Red Local":
+                nuevo_vendor = dev["vendor"]
+
+            conn.execute("""
+                UPDATE dispositivos_red
+                SET ip_address = ?,
+                    mac_address = CASE WHEN ? != '' THEN ? ELSE mac_address END,
+                    hostname = ?,
+                    vendor = ?,
+                    device_type = ?,
+                    last_status = ?,
+                    last_latency_ms = ?,
+                    last_packet_loss = ?,
+                    last_health = ?,
+                    last_seen_at = ?,
+                    updated_at = ?
+                WHERE id = ?
+            """, (
+                dev["ip"],
+                mac_norm, mac_norm,
+                dev["hostname"],
+                nuevo_vendor,
+                nuevo_tipo,
+                dev["status"],
+                dev["latency_ms"],
+                dev["packet_loss"],
+                dev["health"],
+                now_str,
+                now_str,
+                existente["id"],
+            ))
+            dev["saved"] = True
+            dev["saved_id"] = existente["id"]
+            dev["device_type"] = nuevo_tipo
+            dev["vendor"] = nuevo_vendor
+            dev["trabajador_id"] = existente["trabajador_id"]
+            dev["trabajador_nombre"] = existente["trabajador_nombre"]
+            dev["trabajador_cargo"] = existente["trabajador_cargo"]
+            dev["observaciones"] = existente.get("observaciones") or ""
+        else:
+            dev["saved"] = False
+            dev["saved_id"] = None
+            dev["trabajador_id"] = None
+            dev["trabajador_nombre"] = "Sin asignar"
+            dev["trabajador_cargo"] = "-"
+            dev["observaciones"] = ""
+        enriched_devices.append(dev)
+
+    conn.commit()
+    conn.close()
+    scan_result["devices"] = enriched_devices
+    return jsonify(scan_result)
+
+
+@app.route("/api/red/speedtest")
+def api_red_speedtest():
+    guard = _api_admin_guard()
+    if guard:
+        return guard
+    try:
+        net_info = detect_local_network()
+        res = run_speed_test(net_info.get("gateway"))
+        conn = get_db()
+        conn.execute("""
+            INSERT INTO pruebas_velocidad_red (download_mbps, upload_mbps, ping_internet_ms, ping_local_ms, provider)
+            VALUES (?, ?, ?, ?, ?)
+        """, (
+            res["download_mbps"],
+            res["upload_mbps"],
+            res["ping_internet_ms"],
+            res["ping_local_ms"],
+            res["provider"],
+        ))
+        conn.commit()
+        conn.close()
+        return jsonify(res)
+    except Exception as exc:
+        return jsonify(error=str(exc)), 500
+
+
+@app.route("/api/red/dispositivos", methods=["GET", "POST"])
+def api_red_dispositivos():
+    guard = _api_admin_guard()
+    if guard:
+        return guard
+
+    conn = get_db()
+    if request.method == "GET":
+        items = _consultar_dispositivos_red(
+            conn,
+            tipo=request.args.get("tipo", ""),
+            trabajador_id=request.args.get("trabajador_id", ""),
+            salud=request.args.get("salud", ""),
+            q=request.args.get("q", ""),
+        )
+        conn.close()
+        return jsonify(dispositivos=items)
+
+    payload = request.get_json(silent=True) or request.form.to_dict()
+    try:
+        datos = _validar_datos_dispositivo_red(payload, conn)
+    except ValueError as err:
+        conn.close()
+        return jsonify(error=str(err)), 400
+
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    existente = None
+    dispositivo_id = str(payload.get("id") or "").strip()
+    if dispositivo_id.isdigit():
+        existente = conn.execute("SELECT id FROM dispositivos_red WHERE id = ?", (int(dispositivo_id),)).fetchone()
+    if not existente and datos["mac_address"]:
+        existente = conn.execute(
+            "SELECT id FROM dispositivos_red WHERE mac_address = ?",
+            (datos["mac_address"],),
+        ).fetchone()
+    if not existente and not datos["mac_address"]:
+        existente = conn.execute(
+            "SELECT id FROM dispositivos_red WHERE ip_address = ? AND (mac_address IS NULL OR mac_address = '')",
+            (datos["ip_address"],),
+        ).fetchone()
+
+    if existente:
+        conn.execute("""
+            UPDATE dispositivos_red
+            SET ip_address = ?,
+                mac_address = ?,
+                hostname = ?,
+                vendor = ?,
+                device_type = ?,
+                trabajador_id = ?,
+                observaciones = ?,
+                last_status = ?,
+                last_latency_ms = ?,
+                last_packet_loss = ?,
+                last_health = ?,
+                last_seen_at = COALESCE(last_seen_at, ?),
+                updated_at = ?
+            WHERE id = ?
+        """, (
+            datos["ip_address"],
+            datos["mac_address"],
+            datos["hostname"],
+            datos["vendor"],
+            datos["device_type"],
+            datos["trabajador_id"],
+            datos["observaciones"],
+            datos["last_status"],
+            datos["last_latency_ms"],
+            datos["last_packet_loss"],
+            datos["last_health"],
+            now_str,
+            now_str,
+            existente["id"],
+        ))
+        saved_id = existente["id"]
+    else:
+        cursor = conn.execute("""
+            INSERT INTO dispositivos_red (
+                mac_address, ip_address, hostname, vendor, device_type,
+                trabajador_id, observaciones, last_status, last_latency_ms,
+                last_packet_loss, last_health, last_seen_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            datos["mac_address"],
+            datos["ip_address"],
+            datos["hostname"],
+            datos["vendor"],
+            datos["device_type"],
+            datos["trabajador_id"],
+            datos["observaciones"],
+            datos["last_status"],
+            datos["last_latency_ms"],
+            datos["last_packet_loss"],
+            datos["last_health"],
+            now_str,
+            now_str,
+            now_str,
+        ))
+        saved_id = cursor.lastrowid
+
+    conn.commit()
+    items = _consultar_dispositivos_red(conn)
+    conn.close()
+    return jsonify(ok=True, id=saved_id, dispositivos=items)
+
+
+@app.route("/api/red/dispositivos/<int:dispositivo_id>/editar", methods=["POST"])
+def api_red_dispositivo_editar(dispositivo_id):
+    guard = _api_admin_guard()
+    if guard:
+        return guard
+
+    conn = get_db()
+    existente = conn.execute("SELECT * FROM dispositivos_red WHERE id = ?", (dispositivo_id,)).fetchone()
+    if not existente:
+        conn.close()
+        return jsonify(error="El dispositivo no existe."), 404
+
+    payload = request.get_json(silent=True) or request.form.to_dict()
+    try:
+        datos = _validar_datos_dispositivo_red(payload, conn)
+    except ValueError as err:
+        conn.close()
+        return jsonify(error=str(err)), 400
+
+    if datos["mac_address"]:
+        duplicado = conn.execute(
+            "SELECT id FROM dispositivos_red WHERE mac_address = ? AND id != ?",
+            (datos["mac_address"], dispositivo_id),
+        ).fetchone()
+        if duplicado:
+            conn.close()
+            return jsonify(error="Ya existe otro equipo registrado con esa dirección MAC."), 400
+
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute("""
+        UPDATE dispositivos_red
+        SET ip_address = ?,
+            mac_address = ?,
+            hostname = ?,
+            vendor = ?,
+            device_type = ?,
+            trabajador_id = ?,
+            observaciones = ?,
+            updated_at = ?
+        WHERE id = ?
+    """, (
+        datos["ip_address"],
+        datos["mac_address"],
+        datos["hostname"],
+        datos["vendor"],
+        datos["device_type"],
+        datos["trabajador_id"],
+        datos["observaciones"],
+        now_str,
+        dispositivo_id,
+    ))
+    conn.commit()
+    items = _consultar_dispositivos_red(conn)
+    conn.close()
+    return jsonify(ok=True, id=dispositivo_id, dispositivos=items)
+
+
+@app.route("/api/red/dispositivos/<int:dispositivo_id>/eliminar", methods=["POST"])
+def api_red_dispositivo_eliminar(dispositivo_id):
+    guard = _api_admin_guard()
+    if guard:
+        return guard
+
+    conn = get_db()
+    existente = conn.execute("SELECT id FROM dispositivos_red WHERE id = ?", (dispositivo_id,)).fetchone()
+    if not existente:
+        conn.close()
+        return jsonify(error="El dispositivo no existe."), 404
+
+    conn.execute("DELETE FROM dispositivos_red WHERE id = ?", (dispositivo_id,))
+    conn.commit()
+    items = _consultar_dispositivos_red(conn)
+    conn.close()
+    return jsonify(ok=True, dispositivos=items)
+
+
+def _obtener_datos_reporte_red():
+    conn = get_db()
+    dispositivos = _consultar_dispositivos_red(
+        conn,
+        tipo=request.args.get("tipo", ""),
+        trabajador_id=request.args.get("trabajador_id", ""),
+        salud=request.args.get("salud", ""),
+        q=request.args.get("q", ""),
+    )
+    conn.close()
+    try:
+        net_info = detect_local_network()
+    except Exception:
+        net_info = {"local_ip": "-", "cidr": "-", "gateway": "-"}
+    return dispositivos, net_info
+
+
+@app.route("/red/reporte/excel")
+@admin_required
+def reporte_red_excel():
+    dispositivos, net_info = _obtener_datos_reporte_red()
+    titulo_red_excel = "REPORTE DE EQUIPOS CONECTADOS EN RED LOCAL - SISGEMOSI UT APURÍMAC"
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Inventario de Red"
+
+    headers = [
+        "N°", "IP", "MAC", "HOST / NOMBRE", "FABRICANTE", "TIPO DE EQUIPO",
+        "TRABAJADOR ASIGNADO", "DNI", "CARGO", "LATENCIA (ms)", "PÉRDIDA (%)",
+        "SALUD DE RED", "OBSERVACIONES"
+    ]
+    row_offset = agregar_encabezado_pae_excel(ws, len(headers))
+    r_title = row_offset + 1
+    r_sub = row_offset + 2
+    r_head = row_offset + 3
+
+    ws.merge_cells(start_row=r_title, start_column=1, end_row=r_title, end_column=len(headers))
+    ws.cell(row=r_title, column=1, value=titulo_red_excel)
+    ws.cell(row=r_title, column=1).font = Font(name="Calibri", size=13, bold=True, color="FFFFFF")
+    ws.cell(row=r_title, column=1).fill = PatternFill(start_color="1F4E79", end_color="1F4E79", fill_type="solid")
+    ws.cell(row=r_title, column=1).alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[r_title].height = 28
+
+    ws.merge_cells(start_row=r_sub, start_column=1, end_row=r_sub, end_column=len(headers))
+    ws.cell(
+        row=r_sub,
+        column=1,
+        value=(
+            f"Generado: {datetime.now().strftime('%d/%m/%Y %H:%M')}  |  "
+            f"Red: {net_info.get('cidr', '-')}  |  Gateway: {net_info.get('gateway', '-')}  |  "
+            f"Total equipos: {len(dispositivos)}"
+        ),
+    )
+    ws.cell(row=r_sub, column=1).font = Font(name="Calibri", size=10, italic=True, color="1F4E79")
+    ws.cell(row=r_sub, column=1).alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[r_sub].height = 20
+
+    header_fill = PatternFill(start_color="244062", end_color="244062", fill_type="solid")
+    header_font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+    thin_border = Border(
+        left=Side(style="thin", color="CBD5E1"),
+        right=Side(style="thin", color="CBD5E1"),
+        top=Side(style="thin", color="CBD5E1"),
+        bottom=Side(style="thin", color="CBD5E1"),
+    )
+    for col_num, h_txt in enumerate(headers, start=1):
+        cell = ws.cell(row=r_head, column=col_num, value=h_txt)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = thin_border
+    ws.row_dimensions[r_head].height = 24
+
+    cur_row = r_head + 1
+    for idx, d in enumerate(dispositivos, start=1):
+        lat = f"{d['last_latency_ms']} ms" if d.get("last_latency_ms") is not None else "Bloqueado"
+        loss = "N/A" if d.get("last_health") == "firewall" else f"{d.get('last_packet_loss', 0)}%"
+        row_data = [
+            idx,
+            d.get("ip_address") or "-",
+            d.get("mac_address") or "Sin MAC",
+            d.get("hostname") or "Sin nombre",
+            d.get("vendor") or "Red Local",
+            d.get("device_type") or "Por revisar",
+            d.get("trabajador_nombre") or "Sin asignar",
+            d.get("trabajador_dni") or "-",
+            d.get("trabajador_cargo") or "-",
+            lat,
+            loss,
+            _salud_etiqueta(d.get("last_health")),
+            d.get("observaciones") or "-",
+        ]
+        for col_num, val in enumerate(row_data, start=1):
+            c = ws.cell(row=cur_row, column=col_num, value=val)
+            c.border = thin_border
+            c.alignment = Alignment(
+                horizontal="center" if col_num in (1, 2, 3, 6, 8, 10, 11, 12) else "left",
+                vertical="center",
+            )
+        cur_row += 1
+
+    for col in ws.columns:
+        col_letter = openpyxl.utils.get_column_letter(col[0].column)
+        max_len = max(len(str(cell.value or "")) for cell in col[r_head - 1:cur_row]) if cur_row >= r_head else 12
+        ws.column_dimensions[col_letter].width = min(max(max_len + 4, 12), 42)
+
+    buffer = BytesIO()
+    wb.save(buffer)
+    buffer.seek(0)
+    filename = f"Inventario_Red_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    return send_file(
+        buffer,
+        as_attachment=True,
+        download_name=filename,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+
+@app.route("/red/reporte/pdf")
+@admin_required
+def reporte_red_pdf():
+    dispositivos, net_info = _obtener_datos_reporte_red()
+    titulo_red_pdf = "REPORTE DE EQUIPOS CONECTADOS EN RED LOCAL - SISGEMOSI UT APURÍMAC"
+
+    buffer = BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=landscape(A4),
+        leftMargin=24,
+        rightMargin=24,
+        topMargin=24,
+        bottomMargin=24,
+    )
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        "RedTitle",
+        parent=styles["Heading1"],
+        fontSize=14,
+        leading=17,
+        textColor=colors.HexColor("#1F4E79"),
+        spaceAfter=4,
+    )
+    sub_style = ParagraphStyle(
+        "RedSub",
+        parent=styles["Normal"],
+        fontSize=8.5,
+        leading=11,
+        textColor=colors.HexColor("#475569"),
+        spaceAfter=10,
+    )
+    cell_style = ParagraphStyle(
+        "RedCell",
+        parent=styles["Normal"],
+        fontSize=7.5,
+        leading=9.5,
+    )
+    header_cell_style = ParagraphStyle(
+        "RedHeaderCell",
+        parent=styles["Normal"],
+        fontSize=7.5,
+        leading=9.5,
+        textColor=colors.white,
+        fontName="Helvetica-Bold",
+    )
+
+    usable_w = landscape(A4)[0] - 48
+    story = []
+    agregar_encabezado_pae_pdf(story, usable_w)
+    story.extend([
+        Paragraph(escape_xml(titulo_red_pdf), title_style),
+        Paragraph(
+            f"Fecha: {datetime.now().strftime('%d/%m/%Y %H:%M')} | "
+            f"Subred: {escape_xml(str(net_info.get('cidr', '-')))} | "
+            f"Puerta de enlace: {escape_xml(str(net_info.get('gateway', '-')))} | "
+            f"Total equipos: {len(dispositivos)}",
+            sub_style,
+        ),
+    ])
+
+    headers = [
+        "N°", "IP", "MAC", "Host / Equipo", "Tipo", "Trabajador Asignado",
+        "Cargo", "Latencia", "Salud", "Observaciones"
+    ]
+    data = [[Paragraph(h, header_cell_style) for h in headers]]
+    for idx, d in enumerate(dispositivos, start=1):
+        lat = f"{d['last_latency_ms']} ms" if d.get("last_latency_ms") is not None else "Bloq."
+        data.append([
+            Paragraph(str(idx), cell_style),
+            Paragraph(escape_xml(d.get("ip_address") or "-"), cell_style),
+            Paragraph(escape_xml(d.get("mac_address") or "Sin MAC"), cell_style),
+            Paragraph(escape_xml(f"{d.get('hostname') or 'Sin nombre'} ({d.get('vendor') or 'Red Local'})"), cell_style),
+            Paragraph(escape_xml(d.get("device_type") or "Por revisar"), cell_style),
+            Paragraph(escape_xml(d.get("trabajador_nombre") or "Sin asignar"), cell_style),
+            Paragraph(escape_xml(d.get("trabajador_cargo") or "-"), cell_style),
+            Paragraph(escape_xml(lat), cell_style),
+            Paragraph(escape_xml(_salud_etiqueta(d.get("last_health"))), cell_style),
+            Paragraph(escape_xml(d.get("observaciones") or "-"), cell_style),
+        ])
+
+    col_widths = [24, 68, 86, 115, 58, 128, 95, 48, 76, 95]
+    table = Table(data, colWidths=col_widths, repeatRows=1)
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F4E79")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    story.append(table)
+    doc.build(story)
+    buffer.seek(0)
+
+    filename = f"Inventario_Red_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
+    return send_file(buffer, as_attachment=True, download_name=filename, mimetype="application/pdf")
+
+
+def _cargar_fuente_pil(size, bold=False):
+    candidates = (
+        [r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\arialbd.ttf"]
+        if bold
+        else [r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf"]
+    )
+    for path in candidates:
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except OSError:
+                pass
+    return ImageFont.load_default()
+
+
+@app.route("/red/reporte/jpg")
+@admin_required
+def reporte_red_jpg():
+    dispositivos, net_info = _obtener_datos_reporte_red()
+
+    width = 1680
+    banner_h = altura_encabezado_pae_jpg(width)
+    header_h = 130
+    table_head_h = 42
+    row_h = 36
+    footer_h = 38
+    rows_count = max(1, len(dispositivos))
+    height = banner_h + header_h + table_head_h + (rows_count * row_h) + footer_h
+
+    img = Image.new("RGB", (width, height), (248, 250, 252))
+    draw = ImageDraw.Draw(img)
+    pegar_encabezado_pae_jpg(img, width)
+
+    font_title = _cargar_fuente_pil(24, bold=True)
+    font_sub = _cargar_fuente_pil(15, bold=False)
+    font_head = _cargar_fuente_pil(14, bold=True)
+    font_cell = _cargar_fuente_pil(13, bold=False)
+
+    # Encabezado institucional
+    titulo_red_jpg = "REPORTE DE INVENTARIO DE RED LOCAL - SISGEMOSI UT APURIMAC"
+    draw.rectangle([(0, banner_h), (width, banner_h + 88)], fill=(31, 78, 121))
+    draw.text((28, banner_h + 14), titulo_red_jpg, fill=(255, 255, 255), font=font_title)
+    draw.text(
+        (28, banner_h + 50),
+        f"Generado: {datetime.now().strftime('%d/%m/%Y %H:%M')}   |   Subred: {net_info.get('cidr', '-')}   |   "
+        f"Gateway: {net_info.get('gateway', '-')}   |   Total equipos: {len(dispositivos)}",
+        fill=(219, 234, 254),
+        font=font_sub,
+    )
+
+    asignados = sum(1 for d in dispositivos if d.get("trabajador_id"))
+    laptops = sum(1 for d in dispositivos if d.get("device_type") == "Laptop")
+    celulares = sum(1 for d in dispositivos if d.get("device_type") == "Celular")
+    draw.rectangle([(0, banner_h + 88), (width, banner_h + header_h)], fill=(226, 232, 240))
+    draw.text(
+        (28, banner_h + 100),
+        f"Resumen:  {len(dispositivos)} Equipos registrados   |   {asignados} Asignados a personal   |   "
+        f"{laptops} Laptops   |   {celulares} Celulares",
+        fill=(15, 23, 42),
+        font=font_head,
+    )
+
+    cols = [
+        ("N°", 50),
+        ("IP", 145),
+        ("MAC", 170),
+        ("HOST / EQUIPO", 255),
+        ("TIPO", 115),
+        ("TRABAJADOR ASIGNADO", 315),
+        ("CARGO", 220),
+        ("LATENCIA", 100),
+        ("SALUD", 155),
+        ("OBSERVACIONES", 155),
+    ]
+
+    y = banner_h + header_h
+    draw.rectangle([(0, y), (width, y + table_head_h)], fill=(36, 64, 98))
+    x = 12
+    for label, col_w in cols:
+        draw.text((x + 6, y + 12), label, fill=(255, 255, 255), font=font_head)
+        x += col_w
+
+    y += table_head_h
+    if not dispositivos:
+        draw.text((28, y + 10), "No hay dispositivos registrados con los filtros seleccionados.", fill=(100, 116, 139), font=font_cell)
+        y += row_h
+    else:
+        for idx, d in enumerate(dispositivos, start=1):
+            bg = (255, 255, 255) if idx % 2 == 1 else (241, 245, 249)
+            draw.rectangle([(0, y), (width, y + row_h)], fill=bg)
+            draw.line([(0, y + row_h - 1), (width, y + row_h - 1)], fill=(203, 213, 225), width=1)
+
+            lat = f"{d['last_latency_ms']} ms" if d.get("last_latency_ms") is not None else "Bloq."
+            vals = [
+                str(idx),
+                d.get("ip_address") or "-",
+                d.get("mac_address") or "Sin MAC",
+                (d.get("hostname") or "Sin nombre")[:30],
+                d.get("device_type") or "Por revisar",
+                (d.get("trabajador_nombre") or "Sin asignar")[:36],
+                (d.get("trabajador_cargo") or "-")[:25],
+                lat,
+                _salud_etiqueta(d.get("last_health")),
+                (d.get("observaciones") or "-")[:18],
+            ]
+            x = 12
+            for val, (_, col_w) in zip(vals, cols):
+                draw.text((x + 6, y + 9), str(val), fill=(30, 41, 59), font=font_cell)
+                x += col_w
+            y += row_h
+
+    draw.text((28, height - 26), "SISGEMOSI - Unidad Territorial Apurímac - PAE", fill=(100, 116, 139), font=font_sub)
+
+    buffer = BytesIO()
+    img.save(buffer, format="JPEG", quality=95)
+    buffer.seek(0)
+    filename = f"Inventario_Red_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jpg"
+    return send_file(buffer, as_attachment=True, download_name=filename, mimetype="image/jpeg")
+
+
+@app.route("/api/exportar-tabla/<formato>", methods=["POST"])
+@login_required
+def exportar_tabla_filtrada(formato):
+    formato = (formato or "").strip().lower()
+    if formato not in ("pdf", "jpg", "excel"):
+        return jsonify(error="Formato no soportado. Use 'pdf', 'jpg' o 'excel'."), 400
+
+    payload = request.get_json(silent=True) or {}
+    titulo_origen = str(payload.get("titulo") or "REPORTE FILTRADO - SISGEMOSI").strip()[:140]
+    subtitulo = str(payload.get("subtitulo") or "").strip()[:220]
+    headers = [str(h).strip() for h in (payload.get("headers") or []) if str(h).strip()]
+    rows = payload.get("rows") or []
+    titulo = titulo_origen
+    prefijo_archivo = "Reporte_Filtrado"
+
+    if not headers:
+        return jsonify(error="No se recibieron columnas para exportar."), 400
+    if not rows:
+        return jsonify(error="No hay filas visibles para exportar con el filtro actual."), 400
+
+    fecha_txt = datetime.now().strftime("%d/%m/%Y %H:%M")
+    sub_completo = f"Generado: {fecha_txt}  |  Registros: {len(rows)}"
+    if subtitulo:
+        sub_completo += f"  |  {subtitulo}"
+
+    if formato == "excel":
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Reporte Filtrado"
+        row_offset = agregar_encabezado_pae_excel(ws, len(headers))
+        r_title = row_offset + 1
+        r_sub = row_offset + 2
+        r_head = row_offset + 3
+
+        ws.merge_cells(start_row=r_title, start_column=1, end_row=r_title, end_column=len(headers))
+        title_cell = ws.cell(row=r_title, column=1, value=titulo)
+        title_cell.data_type = "s"
+        title_cell.font = Font(name="Calibri", size=12, bold=True, color="FFFFFF")
+        title_cell.fill = PatternFill(start_color="1F4E79", end_color="1F4E79", fill_type="solid")
+        title_cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws.row_dimensions[r_title].height = 26
+
+        ws.merge_cells(start_row=r_sub, start_column=1, end_row=r_sub, end_column=len(headers))
+        subtitle_cell = ws.cell(row=r_sub, column=1, value=sub_completo)
+        subtitle_cell.data_type = "s"
+        subtitle_cell.font = Font(name="Calibri", size=10, italic=True, color="1F4E79")
+        subtitle_cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+        header_fill = PatternFill(start_color="244062", end_color="244062", fill_type="solid")
+        header_font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+        thin_border = Border(
+            left=Side(style="thin", color="CBD5E1"),
+            right=Side(style="thin", color="CBD5E1"),
+            top=Side(style="thin", color="CBD5E1"),
+            bottom=Side(style="thin", color="CBD5E1"),
+        )
+        for col_num, header in enumerate(headers, start=1):
+            cell = ws.cell(row=r_head, column=col_num, value=header)
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            cell.border = thin_border
+        ws.row_dimensions[r_head].height = 28
+
+        cur_row = r_head + 1
+        for row in rows:
+            for col_num in range(1, len(headers) + 1):
+                value = str(row[col_num - 1] if col_num - 1 < len(row) else "")
+                cell = ws.cell(row=cur_row, column=col_num, value=value)
+                cell.data_type = "s"
+                cell.border = thin_border
+                cell.alignment = Alignment(vertical="center", wrap_text=True)
+            cur_row += 1
+
+        ws.freeze_panes = ws.cell(row=r_head + 1, column=1)
+        ws.auto_filter.ref = f"A{r_head}:{openpyxl.utils.get_column_letter(len(headers))}{cur_row - 1}"
+
+        for col in ws.columns:
+            col_letter = openpyxl.utils.get_column_letter(col[0].column)
+            max_len = max(len(str(cell.value or "")) for cell in col[:cur_row])
+            ws.column_dimensions[col_letter].width = min(max(max_len + 3, 12), 42)
+
+        buffer = BytesIO()
+        wb.save(buffer)
+        buffer.seek(0)
+        return send_file(
+            buffer,
+            as_attachment=True,
+            download_name=f"{prefijo_archivo}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+    if formato == "pdf":
+        buffer = BytesIO()
+        doc = SimpleDocTemplate(
+            buffer,
+            pagesize=landscape(A4),
+            leftMargin=22,
+            rightMargin=22,
+            topMargin=18,
+            bottomMargin=20,
+        )
+        styles = getSampleStyleSheet()
+        title_style = ParagraphStyle(
+            "GenTitle", parent=styles["Heading1"], fontSize=12, leading=15,
+            textColor=colors.HexColor("#1F4E79"), spaceAfter=4,
+        )
+        sub_style = ParagraphStyle(
+            "GenSub", parent=styles["Normal"], fontSize=8.5, leading=11,
+            textColor=colors.HexColor("#475569"), spaceAfter=10,
+        )
+        head_style = ParagraphStyle(
+            "GenHead", parent=styles["Normal"], fontSize=7.5, leading=9.5,
+            textColor=colors.white, fontName="Helvetica-Bold",
+        )
+        cell_style = ParagraphStyle(
+            "GenCell", parent=styles["Normal"], fontSize=7.5, leading=9.5,
+        )
+
+        data = [[Paragraph(escape_xml(h), head_style) for h in headers]]
+        for row in rows:
+            fila_limpia = [
+                Paragraph(escape_xml(str(row[i] if i < len(row) else "")), cell_style)
+                for i in range(len(headers))
+            ]
+            data.append(fila_limpia)
+
+        usable_w = landscape(A4)[0] - 44
+        pesos = []
+        for idx, h in enumerate(headers):
+            hl = h.lower()
+            if idx == 0 and hl in ("n°", "nº", "#", "id"):
+                pesos.append(0.45)
+            elif any(k in hl for k in ("fecha", "dni", "estado", "control", "prioridad", "latencia", "salud")):
+                pesos.append(0.85)
+            else:
+                pesos.append(1.35)
+        total_peso = sum(pesos) or 1
+        col_widths = [round((p / total_peso) * usable_w, 1) for p in pesos]
+
+        table = Table(data, colWidths=col_widths, repeatRows=1)
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F4E79")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        story = []
+        agregar_encabezado_pae_pdf(story, usable_w)
+        story.extend([
+            Paragraph(escape_xml(titulo), title_style),
+            Paragraph(escape_xml(sub_completo), sub_style),
+            table,
+        ])
+        doc.build(story)
+        buffer.seek(0)
+        return send_file(
+            buffer,
+            as_attachment=True,
+            download_name=f"{prefijo_archivo}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf",
+            mimetype="application/pdf",
+        )
+
+    # Formato JPG
+    num_cols = len(headers)
+    width = max(1400, min(2200, 180 * num_cols))
+    banner_h = altura_encabezado_pae_jpg(width)
+    header_h = 92
+    table_head_h = 40
+    row_h = 36
+    footer_h = 36
+    height = banner_h + header_h + table_head_h + (len(rows) * row_h) + footer_h
+
+    img = Image.new("RGB", (width, height), (248, 250, 252))
+    draw = ImageDraw.Draw(img)
+    pegar_encabezado_pae_jpg(img, width)
+    font_title = _cargar_fuente_pil(22, bold=True)
+    font_sub = _cargar_fuente_pil(14, bold=False)
+    font_head = _cargar_fuente_pil(13, bold=True)
+    font_cell = _cargar_fuente_pil(12, bold=False)
+
+    draw.rectangle([(0, banner_h), (width, banner_h + header_h)], fill=(31, 78, 121))
+    draw.text((24, banner_h + 14), titulo[:95], fill=(255, 255, 255), font=font_title)
+    draw.text((24, banner_h + 52), sub_completo[:140], fill=(219, 234, 254), font=font_sub)
+
+    pesos = []
+    for idx, h in enumerate(headers):
+        hl = h.lower()
+        if idx == 0 and hl in ("n°", "nº", "#", "id"):
+            pesos.append(0.42)
+        elif any(k in hl for k in ("fecha", "dni", "estado", "control", "prioridad")):
+            pesos.append(0.85)
+        else:
+            pesos.append(1.3)
+    total_peso = sum(pesos) or 1
+    usable_w = width - 24
+    col_widths = [int((p / total_peso) * usable_w) for p in pesos]
+
+    y = banner_h + header_h
+    draw.rectangle([(0, y), (width, y + table_head_h)], fill=(36, 64, 98))
+    x = 12
+    for h, cw in zip(headers, col_widths):
+        max_chars = max(4, int((cw - 10) / 8))
+        draw.text((x + 6, y + 11), h[:max_chars], fill=(255, 255, 255), font=font_head)
+        x += cw
+
+    y += table_head_h
+    for r_idx, row in enumerate(rows, start=1):
+        bg = (255, 255, 255) if r_idx % 2 == 1 else (241, 245, 249)
+        draw.rectangle([(0, y), (width, y + row_h)], fill=bg)
+        draw.line([(0, y + row_h - 1), (width, y + row_h - 1)], fill=(203, 213, 225), width=1)
+        x = 12
+        for c_idx, cw in enumerate(col_widths):
+            val = str(row[c_idx] if c_idx < len(row) else "").strip()
+            max_chars = max(4, int((cw - 10) / 7))
+            if len(val) > max_chars:
+                val = val[:max_chars - 1] + "…"
+            draw.text((x + 6, y + 9), val, fill=(30, 41, 59), font=font_cell)
+            x += cw
+        y += row_h
+
+    draw.text((24, height - 26), "SISGEMOSI - Unidad Territorial Apurímac - PAE", fill=(100, 116, 139), font=font_sub)
+
+    buffer = BytesIO()
+    img.save(buffer, format="JPEG", quality=95)
+    buffer.seek(0)
+    return send_file(
+        buffer,
+        as_attachment=True,
+        download_name=f"{prefijo_archivo}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.jpg",
+        mimetype="image/jpeg",
+    )
+
+
+# ════════════════════════════════════════════════════════════
+# MÓDULO: SUPERVISIÓN DE INVENTARIO (CHECKLIST MÓVIL + SYNC CAD)
+# ════════════════════════════════════════════════════════════
+
+def _obtener_pisos_y_ambientes_cad(conn):
+    """Lee pisos y oficinas configurados en Bienes Patrimoniales CAD."""
+    pisos_default = [
+        {"number": 1, "label": "Piso 1 - Recepción, Mesa de Partes & Almacén"},
+        {"number": 2, "label": "Piso 2 - Asesoría Legal, Administración & Supervisión"},
+        {"number": 3, "label": "Piso 3 - Dirección / JUT, Coordinación Técnica & Sistemas"},
+        {"number": 4, "label": "Piso 4 - ALMACÉN UTI"},
+        {"number": 5, "label": "Piso 5 - COCHERA"},
+        {"number": 6, "label": "Piso 6 - Auditorio Institucional & Archivo Central"},
+    ]
+    rooms_by_floor = {}
+    estado_cad = _leer_estado_bienes_patrimoniales(conn)
+    if estado_cad and isinstance(estado_cad.get("state"), dict):
+        state = estado_cad["state"]
+        if state.get("floors"):
+            pisos_default = state["floors"]
+        raw_rooms = state.get("rooms") or {}
+        if isinstance(raw_rooms, dict):
+            for floor_key, room_list in raw_rooms.items():
+                if not isinstance(room_list, list):
+                    continue
+                rooms_by_floor[str(floor_key)] = [
+                    {
+                        "name": (r.get("name") or r.get("label") or "").strip(),
+                        "x": float(r.get("x") or 80),
+                        "y": float(r.get("y") or 80),
+                    }
+                    for r in room_list
+                    if (r.get("name") or r.get("label") or "").strip()
+                ]
+    return pisos_default, rooms_by_floor
+
+
+def _coordenadas_cad_para_ambiente(conn, piso, ambiente):
+    """Calcula coordenadas dentro del ambiente elegido en el plano CAD."""
+    _, rooms_by_floor = _obtener_pisos_y_ambientes_cad(conn)
+    rooms = rooms_by_floor.get(str(piso), [])
+    base_x, base_y = 120.0, 120.0
+    amb_norm = normalizar_texto_busqueda(ambiente)
+    for room in rooms:
+        if normalizar_texto_busqueda(room["name"]) == amb_norm:
+            base_x = room["x"] + 35.0
+            base_y = room["y"] + 45.0
+            break
+
+    existentes = conn.execute(
+        "SELECT COUNT(*) FROM bienes_patrimoniales_ubicaciones WHERE piso = ? AND ambiente = ? AND en_plano = 1",
+        (piso, ambiente),
+    ).fetchone()[0]
+    offset_x = (existentes % 5) * 42.0
+    offset_y = (existentes // 5) * 42.0
+    return base_x + offset_x, base_y + offset_y
+
+
+def _es_equipo_laptop_o_cpu(tipo_equipo, descripcion):
+    texto = unicodedata.normalize(
+        "NFKD",
+        f"{tipo_equipo or ''} {descripcion or ''}",
+    ).encode("ascii", "ignore").decode("ascii").upper()
+    return bool(
+        re.search(r"\bLAPTOP\b|\bCPU\b|UNIDAD\s+CENTRAL\s+DE\s+PROCESO", texto)
+    )
+
+
+def _sincronizar_supervision_sistemas_operativos(
+    conn, equipo, trabajador_id, piso, ambiente, observaciones, datos_so
+):
+    existente = conn.execute(
+        """
+        SELECT * FROM registro_sistemas_operativos
+        WHERE equipo_id = ?
+        ORDER BY id DESC LIMIT 1
+        """,
+        (equipo["id"],),
+    ).fetchone()
+    trabajador = None
+    if trabajador_id:
+        trabajador = conn.execute(
+            """
+            SELECT id, dni, nombres, apellido_paterno, apellido_materno, cargo
+            FROM trabajadores WHERE id = ?
+            """,
+            (trabajador_id,),
+        ).fetchone()
+
+    responsable = "Sin responsable asignado"
+    dni = ""
+    cargo = ""
+    if trabajador:
+        apellidos = " ".join(
+            str(trabajador[campo] or "").strip()
+            for campo in ("apellido_paterno", "apellido_materno")
+            if str(trabajador[campo] or "").strip()
+        )
+        nombres = str(trabajador["nombres"] or "").strip()
+        responsable = f"{nombres} {apellidos}".strip()
+        dni = str(trabajador["dni"] or "")
+        cargo = str(trabajador["cargo"] or "")
+
+    tipo_equipo = f"{equipo['tipo_equipo'] or ''} {equipo['descripcion'] or ''}".upper()
+    tipo_so = "LAPTOP" if "LAPTOP" in tipo_equipo else "PC ESCRITORIO"
+    sistema_operativo = datos_so["sistema_operativo"] or (
+        existente["sistema_operativo"] if existente else "No verificado"
+    )
+    version_office = datos_so["version_office"] or (
+        existente["version_office"] if existente else "No verificado"
+    )
+    ip_address = datos_so["ip_address"] or (
+        existente["ip_address"] if existente else ""
+    )
+    nombre_equipo = datos_so["nombre_equipo"] or (
+        existente["nombre_equipo"] if existente else ""
+    )
+
+    observaciones_so = str(existente["observaciones"] or "") if existente else ""
+    if observaciones and observaciones not in observaciones_so:
+        observaciones_so = (
+            f"{observaciones_so}\n{observaciones}" if observaciones_so else observaciones
+        )
+    ubicacion = f"Piso {piso} - {ambiente}"
+    valores = (
+        trabajador_id,
+        responsable,
+        dni,
+        cargo,
+        ubicacion,
+        equipo["id"],
+        tipo_so,
+        equipo["codigo_margesi"] or equipo["codigo_interno"] or "",
+        equipo["marca"] or "",
+        equipo["modelo"] or "",
+        equipo["serie_medidas"] or equipo["numero_serie"] or "",
+        nombre_equipo,
+        sistema_operativo,
+        version_office,
+        ip_address,
+        date.today().isoformat(),
+        observaciones_so,
+    )
+
+    if existente:
+        conn.execute(
+            """
+            UPDATE registro_sistemas_operativos SET
+                trabajador_id=?, responsable_nombre=?, responsable_dni=?, responsable_cargo=?,
+                sede_ubicacion=?, equipo_id=?, origen_equipo='INSTITUCIONAL', tipo_equipo=?,
+                codigo_patrimonial=?, marca=?, modelo=?, numero_serie=?, nombre_equipo=?,
+                sistema_operativo=?, version_office=?, ip_address=?, fecha_verificacion=?,
+                observaciones=?, updated_at=CURRENT_TIMESTAMP
+            WHERE id=?
+            """,
+            (*valores, existente["id"]),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO registro_sistemas_operativos (
+                trabajador_id, responsable_nombre, responsable_dni, responsable_cargo,
+                sede_ubicacion, equipo_id, origen_equipo, tipo_equipo, codigo_patrimonial,
+                marca, modelo, numero_serie, nombre_equipo, sistema_operativo,
+                version_office, ip_address, fecha_verificacion, observaciones,
+                usuario_registro_id
+            ) VALUES (?, ?, ?, ?, ?, ?, 'INSTITUCIONAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (*valores, session.get("usuario_id")),
+        )
+
+
+def _consultar_supervision_inventario(conn, categoria="INFORMATICOS"):
+    """Consulta el detalle y resúmenes del submódulo Supervisión de Inventario."""
+    ensure_so_schema(conn)
+    rows = conn.execute(
+        """
+        SELECT v.*,
+               COALESCE(e.tipo_equipo, '') AS tipo_equipo,
+               COALESCE(so.ip_address, '') AS ip_address,
+               COALESCE(so.nombre_equipo, '') AS nombre_equipo,
+               COALESCE(so.sistema_operativo, '') AS sistema_operativo,
+               COALESCE(so.version_office, '') AS version_office
+        FROM vw_supervision_inventario_detalle v
+        JOIN equipos e ON e.id = v.equipo_id
+        LEFT JOIN registro_sistemas_operativos so
+            ON so.id = (
+                SELECT MAX(so_latest.id)
+                FROM registro_sistemas_operativos so_latest
+                WHERE so_latest.equipo_id = v.equipo_id
+            )
+        WHERE v.categoria = ?
+        ORDER BY v.denominacion ASC, v.codigo_margesi ASC
+        """,
+        (categoria,),
+    ).fetchall()
+    items = [dict(r) for r in rows]
+
+    resumen_denom_map = {}
+    resumen_piso_map = {}
+    totales = {"total": 0, "si_existe": 0, "no_existe": 0, "pendiente": 0, "en_cad": 0}
+
+    for item in items:
+        denom = item["denominacion"] or "SIN DENOMINACIÓN"
+        estado = item["estado_existencia"] or "PENDIENTE"
+        piso = int(item["piso"] or 1)
+        en_cad = 1 if item["en_plano_cad"] else 0
+
+        totales["total"] += 1
+        totales["en_cad"] += en_cad
+        if estado == "SI EXISTE":
+            totales["si_existe"] += 1
+        elif estado == "NO EXISTE":
+            totales["no_existe"] += 1
+        else:
+            totales["pendiente"] += 1
+
+        d_bucket = resumen_denom_map.setdefault(
+            denom,
+            {"denominacion": denom, "total": 0, "si_existe": 0, "no_existe": 0, "pendiente": 0, "en_cad": 0},
+        )
+        d_bucket["total"] += 1
+        d_bucket["en_cad"] += en_cad
+        if estado == "SI EXISTE":
+            d_bucket["si_existe"] += 1
+        elif estado == "NO EXISTE":
+            d_bucket["no_existe"] += 1
+        else:
+            d_bucket["pendiente"] += 1
+
+        p_bucket = resumen_piso_map.setdefault(
+            piso,
+            {"piso": piso, "total": 0, "si_existe": 0, "no_existe": 0, "pendiente": 0},
+        )
+        p_bucket["total"] += 1
+        if estado == "SI EXISTE":
+            p_bucket["si_existe"] += 1
+        elif estado == "NO EXISTE":
+            p_bucket["no_existe"] += 1
+        else:
+            p_bucket["pendiente"] += 1
+
+    resumen_denominaciones = sorted(resumen_denom_map.values(), key=lambda x: x["denominacion"])
+    resumen_pisos = sorted(resumen_piso_map.values(), key=lambda x: x["piso"])
+    return items, resumen_denominaciones, resumen_pisos, totales
+
+
+@app.route("/supervision-inventario")
+@permiso_requerido("bienes_patrimoniales", "ver")
+@login_required
+def supervision_inventario():
+    categoria = (request.args.get("categoria") or "INFORMATICOS").strip().upper()
+    if categoria not in ("INFORMATICOS", "MOBILIARIO", "MOVILES", "TOKENS"):
+        categoria = "INFORMATICOS"
+
+    conn = get_db()
+    items, resumen_denominaciones, resumen_pisos, totales = _consultar_supervision_inventario(conn, categoria)
+    floors, rooms_by_floor = _obtener_pisos_y_ambientes_cad(conn)
+    trabajadores = conn.execute(
+        """
+        SELECT id, dni, nombres, apellido_paterno, apellido_materno, cargo
+        FROM trabajadores
+        WHERE activo = 1
+        ORDER BY apellido_paterno ASC, apellido_materno ASC, nombres ASC
+        """
+    ).fetchall()
+    conn.close()
+
+    return render_template(
+        "supervision_inventario.html",
+        categoria=categoria,
+        items=items,
+        resumen_denominaciones=resumen_denominaciones,
+        resumen_pisos=resumen_pisos,
+        totales=totales,
+        floors=floors,
+        rooms_by_floor=rooms_by_floor,
+        trabajadores=trabajadores,
+        sistemas_operativos=SISTEMAS_OPERATIVOS,
+        versiones_office=VERSIONES_OFFICE,
+        puede_modificar=usuario_tiene_permiso("bienes_patrimoniales", "modificar"),
+    )
+
+
+@app.route("/api/equipos/cambiar-categoria", methods=["POST"])
+@login_required
+def api_equipos_cambiar_categoria():
+    """Permite reasignar un equipo a otra categoría (ej. MOBILIARIO -> INFORMATICOS)."""
+    if not (usuario_tiene_permiso("prestamos", "modificar") or usuario_tiene_permiso("bienes_patrimoniales", "modificar")):
+        return jsonify(error="No tiene permiso para cambiar la categoría del equipo."), 403
+
+    payload = request.get_json(silent=True) or {}
+    equipo_id_raw = str(payload.get("equipo_id") or "").strip()
+    nueva_cat = str(payload.get("nueva_categoria") or "").strip().upper()
+    if not equipo_id_raw.isdigit():
+        return jsonify(error="Equipo no válido."), 400
+    if nueva_cat not in ("INFORMATICOS", "MOBILIARIO", "MOVILES", "TOKENS"):
+        return jsonify(error="Categoría destino no válida."), 400
+
+    equipo_id = int(equipo_id_raw)
+    conn = get_db()
+    try:
+        eq = conn.execute("SELECT id, categoria FROM equipos WHERE id = ?", (equipo_id,)).fetchone()
+        if not eq:
+            return jsonify(error="El equipo no existe."), 404
+        conn.execute("UPDATE equipos SET categoria = ? WHERE id = ?", (nueva_cat, equipo_id))
+        conn.execute("UPDATE supervision_inventario SET categoria = ? WHERE equipo_id = ?", (nueva_cat, equipo_id))
+        conn.commit()
+
+        item = conn.execute(
+            "SELECT * FROM vw_supervision_inventario_detalle WHERE equipo_id = ?",
+            (equipo_id,),
+        ).fetchone()
+        return jsonify(ok=True, item=dict(item) if item else None)
+    finally:
+        conn.close()
+
+
+@app.route("/api/supervision-inventario/registrar", methods=["POST"])
+@login_required
+def api_supervision_inventario_registrar():
+    if not usuario_tiene_permiso("bienes_patrimoniales", "modificar"):
+        return jsonify(error="No tiene permiso para registrar supervisión de inventario."), 403
+
+    payload = request.get_json(silent=True) or {}
+    equipo_id_raw = str(payload.get("equipo_id") or "").strip()
+    if not equipo_id_raw.isdigit():
+        return jsonify(error="Equipo no válido."), 400
+    equipo_id = int(equipo_id_raw)
+
+    estado_existencia = str(payload.get("estado_existencia") or "SI EXISTE").strip().upper()
+    if estado_existencia not in ("PENDIENTE", "SI EXISTE", "NO EXISTE"):
+        return jsonify(error="Estado de existencia no válido."), 400
+
+    try:
+        piso = max(1, int(payload.get("piso") or 1))
+    except (TypeError, ValueError):
+        return jsonify(error="El piso debe ser numérico."), 400
+
+    ambiente = str(payload.get("ambiente") or "").strip()
+    if estado_existencia == "SI EXISTE" and not ambiente:
+        ambiente = f"Piso {piso}"
+    elif estado_existencia == "NO EXISTE":
+        ambiente = "NO UBICADO (NO EXISTE)"
+
+    estado_conservacion = str(payload.get("estado_conservacion") or "BUENO").strip().upper()
+    if estado_conservacion not in ("BUENO", "REGULAR", "MALO"):
+        estado_conservacion = "BUENO"
+
+    observaciones = str(payload.get("observaciones") or "").strip()
+    trabajador_id_raw = str(payload.get("trabajador_id") or "").strip()
+    trabajador_id = None
+
+    conn = get_db()
+    try:
+        equipo = conn.execute("SELECT * FROM equipos WHERE id = ?", (equipo_id,)).fetchone()
+        if not equipo:
+            return jsonify(error="El equipo no existe en el inventario."), 404
+
+        if trabajador_id_raw:
+            if not trabajador_id_raw.isdigit():
+                return jsonify(error="Trabajador responsable no válido."), 400
+            trabajador_id = int(trabajador_id_raw)
+            trab = conn.execute("SELECT id FROM trabajadores WHERE id = ? AND activo = 1", (trabajador_id,)).fetchone()
+            if not trab:
+                return jsonify(error="El trabajador seleccionado no existe o está inactivo."), 400
+
+        datos_so = None
+        if estado_existencia == "SI EXISTE" and _es_equipo_laptop_o_cpu(
+            equipo["tipo_equipo"], equipo["descripcion"]
+        ):
+            sistema_operativo = str(payload.get("sistema_operativo") or "").strip()
+            version_office = str(payload.get("version_office") or "").strip()
+            ip_address = str(payload.get("ip_address") or "").strip()
+            nombre_equipo = str(payload.get("nombre_equipo") or "").strip()
+            if sistema_operativo and sistema_operativo not in SISTEMAS_OPERATIVOS:
+                return jsonify(error="Sistema operativo no válido."), 400
+            if version_office and version_office not in VERSIONES_OFFICE:
+                return jsonify(error="Versión de Office no válida."), 400
+            if ip_address:
+                try:
+                    ip_address = str(ipaddress.ip_address(ip_address))
+                except ValueError:
+                    return jsonify(error="La dirección IP no es válida."), 400
+            if len(nombre_equipo) > 255:
+                return jsonify(error="El nombre del equipo no debe superar 255 caracteres."), 400
+            datos_so = {
+                "sistema_operativo": sistema_operativo,
+                "version_office": version_office,
+                "ip_address": ip_address,
+                "nombre_equipo": nombre_equipo,
+            }
+            ensure_so_schema(conn)
+
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        # 1. Guardar verificación en supervision_inventario
+        conn.execute(
+            """
+            INSERT INTO supervision_inventario (
+                equipo_id, categoria, estado_existencia, piso, ambiente,
+                trabajador_id, estado_conservacion, observaciones, supervisado_por,
+                fecha_supervision, actualizado_el
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(equipo_id) DO UPDATE SET
+                estado_existencia = excluded.estado_existencia,
+                piso = excluded.piso,
+                ambiente = excluded.ambiente,
+                trabajador_id = excluded.trabajador_id,
+                estado_conservacion = excluded.estado_conservacion,
+                observaciones = excluded.observaciones,
+                supervisado_por = excluded.supervisado_por,
+                fecha_supervision = excluded.fecha_supervision,
+                actualizado_el = excluded.actualizado_el
+            """,
+            (
+                equipo_id, equipo["categoria"], estado_existencia, piso, ambiente,
+                trabajador_id, estado_conservacion, observaciones, session.get("usuario_id"),
+                now_str, now_str,
+            ),
+        )
+
+        # 2. Actualizar estado de conservación en equipos
+        conn.execute(
+            "UPDATE equipos SET estado_conservacion = ? WHERE id = ?",
+            (estado_conservacion, equipo_id),
+        )
+
+        if datos_so is not None:
+            _sincronizar_supervision_sistemas_operativos(
+                conn, equipo, trabajador_id, piso, ambiente, observaciones, datos_so
+            )
+
+        # 3. Reflejar ubicación en Bienes Patrimoniales CAD
+        if estado_existencia == "SI EXISTE":
+            ub_actual = conn.execute(
+                "SELECT x, y, rotacion, piso, ambiente FROM bienes_patrimoniales_ubicaciones WHERE equipo_id = ?",
+                (equipo_id,),
+            ).fetchone()
+            if ub_actual and ub_actual["piso"] == piso and ub_actual["ambiente"] == ambiente:
+                coord_x, coord_y, rotacion = ub_actual["x"], ub_actual["y"], ub_actual["rotacion"]
+            else:
+                coord_x, coord_y = _coordenadas_cad_para_ambiente(conn, piso, ambiente)
+                rotacion = ub_actual["rotacion"] if ub_actual else 0
+
+            conn.execute(
+                """
+                INSERT INTO bienes_patrimoniales_ubicaciones (equipo_id, piso, x, y, rotacion, ambiente, en_plano)
+                VALUES (?, ?, ?, ?, ?, ?, 1)
+                ON CONFLICT(equipo_id) DO UPDATE SET
+                    piso = excluded.piso,
+                    x = excluded.x,
+                    y = excluded.y,
+                    ambiente = excluded.ambiente,
+                    en_plano = 1
+                """,
+                (equipo_id, piso, coord_x, coord_y, rotacion, ambiente),
+            )
+        elif estado_existencia == "NO EXISTE":
+            conn.execute(
+                """
+                INSERT INTO bienes_patrimoniales_ubicaciones (equipo_id, piso, x, y, rotacion, ambiente, en_plano)
+                VALUES (?, ?, 0, 0, 0, ?, 0)
+                ON CONFLICT(equipo_id) DO UPDATE SET
+                    ambiente = excluded.ambiente,
+                    en_plano = 0
+                """,
+                (equipo_id, piso, ambiente),
+            )
+
+        # 4. Confirmar / actualizar persona responsable en préstamos activos
+        prestamo_activo = conn.execute(
+            "SELECT id, trabajador_id FROM prestamos WHERE equipo_id = ? AND estado = 'ACTIVO' ORDER BY id DESC LIMIT 1",
+            (equipo_id,),
+        ).fetchone()
+
+        if trabajador_id is not None:
+            if not prestamo_activo or prestamo_activo["trabajador_id"] != trabajador_id:
+                if prestamo_activo:
+                    conn.execute(
+                        "UPDATE prestamos SET estado = 'DEVUELTO', fecha_devolucion = ?, observaciones_devolucion = ? WHERE id = ?",
+                        (now_str, "Reasignado desde Supervisión de Inventario", prestamo_activo["id"]),
+                    )
+                conn.execute(
+                    """
+                    INSERT INTO prestamos (equipo_id, trabajador_id, fecha_prestamo, estado, observaciones_entrega)
+                    VALUES (?, ?, ?, 'ACTIVO', ?)
+                    """,
+                    (equipo_id, trabajador_id, now_str, "Confirmado en Supervisión de Inventario"),
+                )
+                conn.execute("UPDATE equipos SET estado = 'EN PRESTAMO' WHERE id = ?", (equipo_id,))
+        else:
+            if prestamo_activo:
+                conn.execute(
+                    "UPDATE prestamos SET estado = 'DEVUELTO', fecha_devolucion = ?, observaciones_devolucion = ? WHERE id = ?",
+                    (now_str, "Marcado sin responsable en Supervisión de Inventario", prestamo_activo["id"]),
+                )
+            conn.execute("UPDATE equipos SET estado = 'EN ALMACEN' WHERE id = ?", (equipo_id,))
+
+        conn.commit()
+
+        items_actualizados, resumen_denominaciones, resumen_pisos, totales = (
+            _consultar_supervision_inventario(conn, equipo["categoria"])
+        )
+        item_actualizado = next(
+            item for item in items_actualizados if item["equipo_id"] == equipo_id
+        )
+        return jsonify(
+            ok=True,
+            item=item_actualizado,
+            resumen_denominaciones=resumen_denominaciones,
+            resumen_pisos=resumen_pisos,
+            totales=totales,
+        )
+    finally:
+        conn.close()
+
+
+@app.route("/supervision-inventario/exportar-excel")
+@permiso_requerido("bienes_patrimoniales", "ver")
+@login_required
+def exportar_supervision_inventario_excel():
+    categoria = (request.args.get("categoria") or "INFORMATICOS").strip().upper()
+    conn = get_db()
+    items, resumen_denominaciones, _, totales = _consultar_supervision_inventario(conn, categoria)
+    conn.close()
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Supervisión Detalle"
+    ws.append([
+        "N°", "CÓD. MARGESÍ", "DENOMINACIÓN", "MARCA", "MODELO", "SERIE",
+        "EXISTENCIA", "PISO", "OFICINA / AMBIENTE", "EN CAD", "RESPONSABLE",
+        "CARGO", "ESTADO FÍSICO", "SISTEMA OPERATIVO", "OFFICE", "IP", "HOST",
+        "OBSERVACIONES", "FECHA SUPERVISIÓN"
+    ])
+    for idx, it in enumerate(items, start=1):
+        es_laptop_cpu = _es_equipo_laptop_o_cpu(it["tipo_equipo"], it["denominacion"])
+        ws.append([
+            idx, it["codigo_margesi"], it["denominacion"], it["marca"], it["modelo"], it["serie"],
+            it["estado_existencia"], f"Piso {it['piso']}", it["ambiente"] or "-",
+            "SÍ" if it["en_plano_cad"] else "NO", it["responsable_nombre"], it["responsable_cargo"],
+            it["estado_conservacion"],
+            (it["sistema_operativo"] or "No verificado") if es_laptop_cpu else "-",
+            (it["version_office"] or "No verificado") if es_laptop_cpu else "-",
+            it["ip_address"] or "-" if es_laptop_cpu else "-",
+            it["nombre_equipo"] or "-" if es_laptop_cpu else "-",
+            it["observaciones"] or "-", it["fecha_supervision"] or "-"
+        ])
+
+    ws2 = wb.create_sheet("Resumen Denominaciones")
+    ws2.append(["N°", "Denominación del bien", "Total", "Sí Existe", "No Existe", "Pendientes", "Reflejados en CAD"])
+    for idx, r in enumerate(resumen_denominaciones, start=1):
+        ws2.append([idx, r["denominacion"], r["total"], r["si_existe"], r["no_existe"], r["pendiente"], r["en_cad"]])
+    ws2.append(["", "TOTAL GENERAL", totales["total"], totales["si_existe"], totales["no_existe"], totales["pendiente"], totales["en_cad"]])
+
+    buffer = BytesIO()
+    wb.save(buffer)
+    buffer.seek(0)
+    return send_file(
+        buffer,
+        as_attachment=True,
+        download_name=f"Supervision_Inventario_{categoria}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+# ════════════════════════════════════════════════════════════
+# MÓDULO: CPANEL DE PERSONALIZACIÓN TOTAL DEL SISTEMA
+# ════════════════════════════════════════════════════════════
+
+@app.route("/cpanel")
+@login_required
+def cpanel_personalizacion():
+    conn = get_db()
+    cfg = obtener_config_cpanel(conn, session.get("usuario_id"))
+    conn.close()
+    modulos_visibles = [m for m in cfg["modulos"] if modulo_cpanel_permitido(m)]
+    return render_template(
+        "cpanel.html",
+        cpanel_actual=cfg,
+        modulos_cpanel=modulos_visibles,
+        iconos_cpanel=ICONOS_CPANEL,
+        apariencia_defecto=APARIENCIA_DEFECTO,
+    )
+
+
+@app.route("/api/cpanel/guardar", methods=["POST"])
+@login_required
+def api_cpanel_guardar():
+    payload = request.get_json(silent=True) or {}
+    scope_req = str(payload.get("scope") or "USER").strip().upper()
+    if scope_req == "GLOBAL":
+        if session.get("rol") != "ADMIN":
+            return jsonify(ok=False, error="Solo un administrador puede guardar la plantilla global."), 403
+        scope = "GLOBAL"
+    else:
+        uid = session.get("usuario_id")
+        if not uid:
+            return jsonify(ok=False, error="Sesión de usuario inválida."), 401
+        scope = f"USER_{uid}"
+
+    conn = get_db()
+    try:
+        actual = obtener_config_cpanel(conn, session.get("usuario_id"))
+        if "apariencia" not in payload:
+            payload["apariencia"] = actual["apariencia"]
+        if "modulos" not in payload:
+            payload["modulos"] = actual["modulos"]
+        else:
+            # Conservar configuraciones de módulos que el usuario no ve por permisos
+            enviados = {str(m.get("id")): m for m in (payload.get("modulos") or []) if isinstance(m, dict) and m.get("id")}
+            combinados = []
+            for m in actual["modulos"]:
+                combinados.append(enviados.get(m["id"], m))
+            payload["modulos"] = combinados
+
+        guardado = guardar_config_cpanel(conn, scope, payload)
+        if scope == "GLOBAL" and payload.get("aplicar_a_todos"):
+            conn.execute("DELETE FROM configuracion_cpanel WHERE scope LIKE 'USER_%'")
+            conn.commit()
+        return jsonify(ok=True, config=guardado)
+    finally:
+        conn.close()
+
+
+@app.route("/api/cpanel/restaurar", methods=["POST"])
+@login_required
+def api_cpanel_restaurar():
+    payload = request.get_json(silent=True) or {}
+    scope_req = str(payload.get("scope") or "USER").strip().upper()
+    conn = get_db()
+    try:
+        if scope_req == "GLOBAL" and session.get("rol") == "ADMIN":
+            restaurar_config_cpanel(conn, "GLOBAL")
+        uid = session.get("usuario_id")
+        if uid:
+            restaurar_config_cpanel(conn, f"USER_{uid}")
+        return jsonify(ok=True)
+    finally:
+        conn.close()
+
+
+# ════════════════════════════════════════════════════════════
+# MÓDULO: REGISTRO DE SISTEMAS OPERATIVOS Y VERSIÓN DE OFFICE
+# ════════════════════════════════════════════════════════════
+
+def _obtener_registros_so_filtrados(conn, f_so="", f_office="", f_modalidad="", q=""):
+    ensure_so_schema(conn)
+    sql = """
+        SELECT r.*,
+               t.apellido_paterno, t.apellido_materno, t.nombres AS tr_nombres,
+               t.dni AS tr_dni, t.cargo AS tr_cargo
+        FROM registro_sistemas_operativos r
+        LEFT JOIN trabajadores t ON t.id = r.trabajador_id
+        WHERE 1=1
+    """
+    params = []
+    if f_so and f_so != "TODOS":
+        sql += " AND r.sistema_operativo = ?"
+        params.append(f_so)
+    if f_office and f_office != "TODOS":
+        sql += " AND r.version_office = ?"
+        params.append(f_office)
+    if f_modalidad and f_modalidad != "TODOS":
+        sql += " AND r.modalidad_trabajo = ?"
+        params.append(f_modalidad)
+    if q:
+        like = f"%{q}%"
+        sql += """
+            AND (
+                UPPER(COALESCE(r.responsable_nombre, '')) LIKE UPPER(?)
+                OR COALESCE(r.responsable_dni, '') LIKE ?
+                OR UPPER(COALESCE(r.codigo_patrimonial, '')) LIKE UPPER(?)
+                OR UPPER(COALESCE(r.numero_serie, '')) LIKE UPPER(?)
+                OR UPPER(COALESCE(r.nombre_equipo, '')) LIKE UPPER(?)
+                OR UPPER(COALESCE(r.ip_address, '')) LIKE UPPER(?)
+                OR UPPER(COALESCE(r.marca, '')) LIKE UPPER(?)
+                OR UPPER(COALESCE(r.modelo, '')) LIKE UPPER(?)
+                OR UPPER(COALESCE(r.sede_ubicacion, '')) LIKE UPPER(?)
+            )
+        """
+        params.extend([like] * 9)
+    sql += " ORDER BY r.id DESC"
+    return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+@app.route("/sistemas-operativos")
+@permiso_requerido("sistemas_operativos", "ver")
+@login_required
+def sistemas_operativos():
+    f_so = (request.args.get("so") or "TODOS").strip()
+    f_office = (request.args.get("office") or "TODOS").strip()
+    f_modalidad = (request.args.get("modalidad") or "TODOS").strip()
+    q = (request.args.get("q") or "").strip()
+
+    conn = get_db()
+    ensure_so_schema(conn)
+    asegurar_tarea_mensual_backup_nas(conn, session.get("usuario_id"))
+    registros = _obtener_registros_so_filtrados(conn, f_so, f_office, f_modalidad, q)
+    todos = conn.execute(
+        "SELECT sistema_operativo, version_office, modalidad_trabajo FROM registro_sistemas_operativos"
+    ).fetchall()
+    backups_nas = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT * FROM registro_backups_nas ORDER BY fecha_backup DESC, id DESC"
+        ).fetchall()
+    ]
+    config_backup = obtener_config_backup_mensual(conn)
+    maquinas_oficina = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT id, responsable_nombre, codigo_patrimonial, nombre_equipo, tipo_equipo, marca, modelo, modalidad_trabajo
+            FROM registro_sistemas_operativos
+            ORDER BY CASE WHEN modalidad_trabajo = 'EN OFICINA' THEN 0 ELSE 1 END, responsable_nombre ASC
+            """
+        ).fetchall()
+    ]
+
+    trabajadores = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT id, dni, cargo,
+                   TRIM(COALESCE(nombres, '') || ' ' || COALESCE(apellido_paterno, '') || ' ' || COALESCE(apellido_materno, '')) AS nombre_completo
+            FROM trabajadores
+            WHERE activo = 1
+            ORDER BY apellido_paterno ASC, apellido_materno ASC, nombres ASC
+            """
+        ).fetchall()
+    ]
+    equipos_ti = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT id,
+                   COALESCE(NULLIF(TRIM(codigo_margesi), ''), codigo_interno, '') AS codigo_patrimonial,
+                   COALESCE(NULLIF(TRIM(tipo_equipo), ''), descripcion, 'Equipo') AS tipo_equipo,
+                   COALESCE(marca, '') AS marca,
+                   COALESCE(modelo, '') AS modelo,
+                   COALESCE(NULLIF(TRIM(numero_serie), ''), serie_medidas, '') AS numero_serie,
+                   COALESCE(sede, '') AS sede
+            FROM equipos
+            WHERE UPPER(COALESCE(categoria, '')) LIKE '%INFORMAT%'
+               OR UPPER(COALESCE(tipo_equipo, '')) LIKE '%LAPTOP%'
+               OR UPPER(COALESCE(tipo_equipo, '')) LIKE '%CPU%'
+               OR UPPER(COALESCE(tipo_equipo, '')) LIKE '%COMPUT%'
+               OR UPPER(COALESCE(descripcion, '')) LIKE '%LAPTOP%'
+               OR UPPER(COALESCE(descripcion, '')) LIKE '%CPU%'
+            ORDER BY codigo_patrimonial ASC, tipo_equipo ASC
+            """
+        ).fetchall()
+    ]
+    conn.close()
+
+    resumen = {
+        "total": len(todos),
+        "win11": sum(1 for r in todos if r["sistema_operativo"] == "Windows 11"),
+        "win10": sum(1 for r in todos if r["sistema_operativo"] == "Windows 10"),
+        "otros_so": sum(
+            1 for r in todos
+            if r["sistema_operativo"] not in ("Windows 11", "Windows 10", "No verificado")
+        ),
+        "no_verificado": sum(1 for r in todos if r["sistema_operativo"] == "No verificado"),
+        "en_oficina": sum(1 for r in todos if r["modalidad_trabajo"] == "EN OFICINA"),
+        "fuera_oficina": sum(1 for r in todos if r["modalidad_trabajo"] != "EN OFICINA"),
+        "total_backups": len(backups_nas),
+    }
+
+    return render_template(
+        "sistemas_operativos.html",
+        registros=registros,
+        resumen=resumen,
+        backups_nas=backups_nas,
+        config_backup=config_backup,
+        maquinas_oficina=maquinas_oficina,
+        trabajadores=trabajadores,
+        equipos_ti=equipos_ti,
+        sistemas_operativos=SISTEMAS_OPERATIVOS,
+        ediciones_so=EDICIONES_SO,
+        versiones_office=VERSIONES_OFFICE,
+        modalidades_trabajo=MODALIDADES_TRABAJO,
+        tipos_equipo_so=TIPOS_EQUIPO_SO,
+        estados_licencia=ESTADOS_LICENCIA,
+        tipos_backup=TIPOS_BACKUP,
+        estados_backup=ESTADOS_BACKUP,
+        f_so=f_so,
+        f_office=f_office,
+        f_modalidad=f_modalidad,
+        q=q,
+        tab_activo=(request.args.get("tab") or "so").strip(),
+        hoy_iso=date.today().isoformat(),
+        puede_modificar=usuario_tiene_permiso("sistemas_operativos", "modificar"),
+        puede_eliminar=usuario_tiene_permiso("sistemas_operativos", "eliminar"),
+    )
+
+
+@app.route("/sistemas-operativos/guardar", methods=["POST"])
+@permiso_requerido("sistemas_operativos", "modificar")
+@login_required
+def guardar_sistema_operativo():
+    reg_id_raw = str(request.form.get("id") or "").strip()
+    trabajador_id_raw = str(request.form.get("trabajador_id") or "").strip()
+    trabajador_id = int(trabajador_id_raw) if trabajador_id_raw.isdigit() and int(trabajador_id_raw) > 0 else None
+
+    equipo_id_raw = str(request.form.get("equipo_id") or "").strip()
+    equipo_id = int(equipo_id_raw) if equipo_id_raw.isdigit() and int(equipo_id_raw) > 0 else None
+
+    responsable_nombre = str(request.form.get("responsable_nombre") or "").strip()
+    responsable_dni = str(request.form.get("responsable_dni") or "").strip()
+    responsable_cargo = str(request.form.get("responsable_cargo") or "").strip()
+    modalidad_trabajo = str(request.form.get("modalidad_trabajo") or "EN OFICINA").strip()
+    sede_ubicacion = str(request.form.get("sede_ubicacion") or "").strip()
+    origen_equipo = str(request.form.get("origen_equipo") or "INSTITUCIONAL").strip()
+    tipo_equipo = str(request.form.get("tipo_equipo") or "LAPTOP").strip()
+    codigo_patrimonial = str(request.form.get("codigo_patrimonial") or "").strip()
+    marca = str(request.form.get("marca") or "").strip()
+    modelo = str(request.form.get("modelo") or "").strip()
+    numero_serie = str(request.form.get("numero_serie") or "").strip()
+    nombre_equipo = str(request.form.get("nombre_equipo") or "").strip()
+    ip_address = str(request.form.get("ip_address") or "").strip()
+    sistema_operativo = str(request.form.get("sistema_operativo") or "").strip()
+    edicion_so = str(request.form.get("edicion_so") or "").strip()
+    version_compilacion = str(request.form.get("version_compilacion") or "").strip()
+    arquitectura = str(request.form.get("arquitectura") or "64 bits").strip()
+    estado_licencia_so = str(request.form.get("estado_licencia_so") or "ACTIVADO / LICENCIADO").strip()
+    version_office = str(request.form.get("version_office") or "Microsoft 365").strip()
+    estado_licencia_office = str(request.form.get("estado_licencia_office") or "ACTIVADO / LICENCIADO").strip()
+    fecha_verificacion = str(request.form.get("fecha_verificacion") or date.today().isoformat()).strip()
+    observaciones = str(request.form.get("observaciones") or "").strip()
+
+    conn = get_db()
+    ensure_so_schema(conn)
+
+    if ip_address:
+        try:
+            ip_address = str(ipaddress.ip_address(ip_address))
+        except ValueError:
+            conn.close()
+            flash("La dirección IP no es válida.", "warning")
+            return redirect(url_for("sistemas_operativos"))
+
+    if trabajador_id:
+        tr = conn.execute("SELECT * FROM trabajadores WHERE id = ?", (trabajador_id,)).fetchone()
+        if tr:
+            if not responsable_nombre:
+                responsable_nombre = f"{tr['nombres']} {tr['apellido_paterno']} {tr['apellido_materno']}".strip()
+            if not responsable_dni:
+                responsable_dni = str(tr["dni"] or "").strip()
+            if not responsable_cargo:
+                responsable_cargo = str(tr["cargo"] or "").strip()
+
+    if not responsable_nombre or not sistema_operativo:
+        conn.close()
+        flash("Debe ingresar el responsable y el sistema operativo.", "warning")
+        return redirect(url_for("sistemas_operativos"))
+
+    if reg_id_raw.isdigit() and int(reg_id_raw) > 0:
+        conn.execute(
+            """
+            UPDATE registro_sistemas_operativos SET
+                trabajador_id=?, responsable_nombre=?, responsable_dni=?, responsable_cargo=?,
+                modalidad_trabajo=?, sede_ubicacion=?, equipo_id=?, origen_equipo=?, tipo_equipo=?,
+                codigo_patrimonial=?, marca=?, modelo=?, numero_serie=?, nombre_equipo=?, ip_address=?,
+                sistema_operativo=?, edicion_so=?, version_compilacion=?, arquitectura=?,
+                estado_licencia_so=?, version_office=?, estado_licencia_office=?,
+                fecha_verificacion=?, observaciones=?, updated_at=CURRENT_TIMESTAMP
+            WHERE id=?
+            """,
+            (
+                trabajador_id, responsable_nombre, responsable_dni, responsable_cargo,
+                modalidad_trabajo, sede_ubicacion, equipo_id, origen_equipo, tipo_equipo,
+                codigo_patrimonial, marca, modelo, numero_serie, nombre_equipo, ip_address,
+                sistema_operativo, edicion_so, version_compilacion, arquitectura,
+                estado_licencia_so, version_office, estado_licencia_office,
+                fecha_verificacion, observaciones, int(reg_id_raw),
+            ),
+        )
+        flash("Registro de Sistema Operativo y Office actualizado correctamente.", "success")
+    else:
+        conn.execute(
+            """
+            INSERT INTO registro_sistemas_operativos (
+                trabajador_id, responsable_nombre, responsable_dni, responsable_cargo,
+                modalidad_trabajo, sede_ubicacion, equipo_id, origen_equipo, tipo_equipo,
+                codigo_patrimonial, marca, modelo, numero_serie, nombre_equipo, ip_address,
+                sistema_operativo, edicion_so, version_compilacion, arquitectura,
+                estado_licencia_so, version_office, estado_licencia_office,
+                fecha_verificacion, observaciones, usuario_registro_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                trabajador_id, responsable_nombre, responsable_dni, responsable_cargo,
+                modalidad_trabajo, sede_ubicacion, equipo_id, origen_equipo, tipo_equipo,
+                codigo_patrimonial, marca, modelo, numero_serie, nombre_equipo, ip_address,
+                sistema_operativo, edicion_so, version_compilacion, arquitectura,
+                estado_licencia_so, version_office, estado_licencia_office,
+                fecha_verificacion, observaciones, session.get("usuario_id"),
+            ),
+        )
+        flash("Registro de Sistema Operativo y Office guardado correctamente.", "success")
+
+    conn.commit()
+    conn.close()
+    return redirect(url_for("sistemas_operativos"))
+
+
+@app.route("/sistemas-operativos/eliminar/<int:reg_id>", methods=["POST"])
+@permiso_requerido("sistemas_operativos", "eliminar")
+@login_required
+def eliminar_sistema_operativo(reg_id):
+    conn = get_db()
+    ensure_so_schema(conn)
+    conn.execute("DELETE FROM registro_sistemas_operativos WHERE id = ?", (reg_id,))
+    conn.commit()
+    conn.close()
+    flash("Registro eliminado.", "info")
+    return redirect(url_for("sistemas_operativos"))
+
+
+@app.route("/sistemas-operativos/backups/guardar", methods=["POST"])
+@permiso_requerido("sistemas_operativos", "modificar")
+@login_required
+def guardar_backup_nas():
+    bak_id_raw = str(request.form.get("id") or "").strip()
+    so_id_raw = str(request.form.get("so_registro_id") or "").strip()
+    so_registro_id = int(so_id_raw) if so_id_raw.isdigit() and int(so_id_raw) > 0 else None
+
+    equipo_nombre = str(request.form.get("equipo_nombre") or "").strip()
+    codigo_patrimonial = str(request.form.get("codigo_patrimonial") or "").strip()
+    responsable_nombre = str(request.form.get("responsable_nombre") or "").strip()
+    ruta_nas = str(request.form.get("ruta_nas") or "\\\\NAS-OFICINA\\Backups").strip()
+    carpeta_destino = str(request.form.get("carpeta_destino") or "").strip()
+    tipo_backup = str(request.form.get("tipo_backup") or "COMPLETO").strip()
+    tamano_raw = str(request.form.get("tamano_gb") or "").strip().replace(",", ".")
+    try:
+        tamano_gb = float(tamano_raw) if tamano_raw else None
+    except ValueError:
+        tamano_gb = None
+    fecha_backup = str(request.form.get("fecha_backup") or date.today().isoformat()).strip()
+    proximo_backup = str(request.form.get("proximo_backup") or "").strip()
+    if not proximo_backup:
+        try:
+            proximo_backup = (date.fromisoformat(fecha_backup[:10]) + timedelta(days=30)).isoformat()
+        except ValueError:
+            proximo_backup = (date.today() + timedelta(days=30)).isoformat()
+    estado_backup = str(request.form.get("estado_backup") or "EXITOSO").strip()
+    verificado_por = str(request.form.get("verificado_por") or session.get("nombre") or "").strip()
+    observaciones = str(request.form.get("observaciones") or "").strip()
+
+    if not equipo_nombre:
+        flash("Debe indicar el nombre o identificador de la máquina respaldada.", "warning")
+        return redirect(url_for("sistemas_operativos", tab="backups"))
+
+    conn = get_db()
+    ensure_so_schema(conn)
+    if bak_id_raw.isdigit() and int(bak_id_raw) > 0:
+        conn.execute(
+            """
+            UPDATE registro_backups_nas SET
+                so_registro_id=?, equipo_nombre=?, codigo_patrimonial=?, responsable_nombre=?,
+                ruta_nas=?, carpeta_destino=?, tipo_backup=?, tamano_gb=?,
+                fecha_backup=?, proximo_backup=?, estado_backup=?, verificado_por=?, observaciones=?
+            WHERE id=?
+            """,
+            (
+                so_registro_id, equipo_nombre, codigo_patrimonial, responsable_nombre,
+                ruta_nas, carpeta_destino, tipo_backup, tamano_gb,
+                fecha_backup, proximo_backup, estado_backup, verificado_por, observaciones,
+                int(bak_id_raw),
+            ),
+        )
+        flash("Registro de Backup en NAS actualizado.", "success")
+    else:
+        conn.execute(
+            """
+            INSERT INTO registro_backups_nas (
+                so_registro_id, equipo_nombre, codigo_patrimonial, responsable_nombre,
+                ruta_nas, carpeta_destino, tipo_backup, tamano_gb,
+                fecha_backup, proximo_backup, estado_backup, verificado_por, observaciones, usuario_registro_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                so_registro_id, equipo_nombre, codigo_patrimonial, responsable_nombre,
+                ruta_nas, carpeta_destino, tipo_backup, tamano_gb,
+                fecha_backup, proximo_backup, estado_backup, verificado_por, observaciones,
+                session.get("usuario_id"),
+            ),
+        )
+        flash("Backup en NAS registrado correctamente.", "success")
+
+    conn.commit()
+    conn.close()
+    return redirect(url_for("sistemas_operativos", tab="backups"))
+
+
+@app.route("/sistemas-operativos/backups/eliminar/<int:bak_id>", methods=["POST"])
+@permiso_requerido("sistemas_operativos", "eliminar")
+@login_required
+def eliminar_backup_nas(bak_id):
+    conn = get_db()
+    ensure_so_schema(conn)
+    conn.execute("DELETE FROM registro_backups_nas WHERE id = ?", (bak_id,))
+    conn.commit()
+    conn.close()
+    flash("Registro de backup eliminado.", "info")
+    return redirect(url_for("sistemas_operativos", tab="backups"))
+
+
+@app.route("/sistemas-operativos/backups/config", methods=["POST"])
+@permiso_requerido("sistemas_operativos", "modificar")
+@login_required
+def guardar_config_backup_nas():
+    nas_nombre = str(request.form.get("nas_nombre") or "NAS OFICINA PAE").strip() or "NAS OFICINA PAE"
+    nas_ruta = str(request.form.get("nas_ruta") or "\\\\NAS-OFICINA\\Backups").strip() or "\\\\NAS-OFICINA\\Backups"
+    try:
+        dia_del_mes = max(1, min(28, int(request.form.get("dia_del_mes") or 25)))
+    except ValueError:
+        dia_del_mes = 25
+    try:
+        dias_recordatorio = max(1, min(15, int(request.form.get("dias_recordatorio") or 2)))
+    except ValueError:
+        dias_recordatorio = 2
+    hora_programada = str(request.form.get("hora_programada") or "16:00").strip() or "16:00"
+    activo = 1 if request.form.get("activo") == "1" else 0
+
+    conn = get_db()
+    ensure_so_schema(conn)
+    conn.execute(
+        """
+        UPDATE config_backup_mensual
+        SET nas_nombre=?, nas_ruta=?, dia_del_mes=?, dias_recordatorio=?, hora_programada=?, activo=?
+        WHERE id = 1
+        """,
+        (nas_nombre, nas_ruta, dia_del_mes, dias_recordatorio, hora_programada, activo),
+    )
+    conn.commit()
+    if activo:
+        asegurar_tarea_mensual_backup_nas(conn, session.get("usuario_id"), forzar=True)
+    conn.close()
+    flash(
+        f"Programación mensual del Backup NAS guardada (día {dia_del_mes} de cada mes, recordatorio {dias_recordatorio} días antes en Tareas TI).",
+        "success",
+    )
+    return redirect(url_for("sistemas_operativos", tab="backups"))
+
+
+@app.route("/sistemas-operativos/excel")
+@permiso_requerido("sistemas_operativos", "ver")
+@login_required
+def exportar_sistemas_operativos_excel():
+    f_so = (request.args.get("so") or "TODOS").strip()
+    f_office = (request.args.get("office") or "TODOS").strip()
+    f_modalidad = (request.args.get("modalidad") or "TODOS").strip()
+    q = (request.args.get("q") or "").strip()
+
+    conn = get_db()
+    registros = _obtener_registros_so_filtrados(conn, f_so, f_office, f_modalidad, q)
+    conn.close()
+
+    titulo = "REGISTRO DE SISTEMAS OPERATIVOS Y VERSIONES DE OFFICE - SISGEMOSI UT APURÍMAC"
+    prefijo = "Registro_Sistemas_Operativos"
+
+    headers = [
+        "N°", "Responsable", "DNI", "Cargo", "Modalidad", "Sede / Ubicación",
+        "Origen Equipo", "Tipo", "Cód. Patrimonial", "Marca / Modelo", "Serie", "Host", "IP",
+        "Sistema Operativo", "Edición / Ver.", "Arquitectura", "Licencia SO",
+        "Versión Office", "Licencia Office", "Fecha Verif.", "Observaciones",
+    ]
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Sistemas Operativos"
+    row_offset = agregar_encabezado_pae_excel(ws, len(headers))
+    r_title = row_offset + 1
+    r_sub = row_offset + 2
+    r_head = row_offset + 3
+
+    ws.merge_cells(start_row=r_title, start_column=1, end_row=r_title, end_column=len(headers))
+    ws.cell(row=r_title, column=1, value=titulo)
+    ws.cell(row=r_title, column=1).font = Font(name="Calibri", size=12, bold=True, color="FFFFFF")
+    ws.cell(row=r_title, column=1).fill = PatternFill(start_color="1F4E79", end_color="1F4E79", fill_type="solid")
+    ws.cell(row=r_title, column=1).alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[r_title].height = 26
+
+    ws.merge_cells(start_row=r_sub, start_column=1, end_row=r_sub, end_column=len(headers))
+    ws.cell(
+        row=r_sub,
+        column=1,
+        value=f"Generado: {datetime.now().strftime('%d/%m/%Y %H:%M')}  |  Total registros: {len(registros)}",
+    )
+    ws.cell(row=r_sub, column=1).font = Font(name="Calibri", size=10, italic=True, color="1F4E79")
+    ws.cell(row=r_sub, column=1).alignment = Alignment(horizontal="center", vertical="center")
+
+    for c_num, h_txt in enumerate(headers, start=1):
+        cell = ws.cell(row=r_head, column=c_num, value=h_txt)
+        cell.fill = PatternFill(start_color="244062", end_color="244062", fill_type="solid")
+        cell.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    cur_row = r_head + 1
+    for idx, r in enumerate(registros, start=1):
+        marca_mod = f"{r.get('marca') or ''} {r.get('modelo') or ''}".strip() or "-"
+        ed_ver = f"{r.get('edicion_so') or ''} {r.get('version_compilacion') or ''}".strip() or "-"
+        fila = [
+            idx,
+            r.get("responsable_nombre") or "-",
+            r.get("responsable_dni") or "-",
+            r.get("responsable_cargo") or "-",
+            r.get("modalidad_trabajo") or "-",
+            r.get("sede_ubicacion") or "-",
+            r.get("origen_equipo") or "-",
+            r.get("tipo_equipo") or "-",
+            r.get("codigo_patrimonial") or "-",
+            marca_mod,
+            r.get("numero_serie") or "-",
+            r.get("nombre_equipo") or "-",
+            r.get("ip_address") or "-",
+            r.get("sistema_operativo") or "-",
+            ed_ver,
+            r.get("arquitectura") or "-",
+            r.get("estado_licencia_so") or "-",
+            r.get("version_office") or "-",
+            r.get("estado_licencia_office") or "-",
+            r.get("fecha_verificacion") or "-",
+            r.get("observaciones") or "-",
+        ]
+        for c_num, val in enumerate(fila, start=1):
+            ws.cell(row=cur_row, column=c_num, value=val)
+        cur_row += 1
+
+    for col in ws.columns:
+        col_letter = openpyxl.utils.get_column_letter(col[0].column)
+        max_len = max(len(str(cell.value or "")) for cell in col[r_head - 1:cur_row]) if cur_row >= r_head else 12
+        ws.column_dimensions[col_letter].width = min(max(max_len + 4, 12), 40)
+
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return send_file(
+        buf,
+        as_attachment=True,
+        download_name=f"{prefijo}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+
+# ════════════════════════════════════════════════════════════
+# MÓDULO: ACCESOS DEL PERSONAL (SGD / OTROS) Y 4 COMITÉS DE COMPRA
+# ════════════════════════════════════════════════════════════
+
+def _obtener_accesos_personal_lista(conn):
+    ensure_accesos_schema(conn)
+    rows = conn.execute(
+        """
+        SELECT t.id AS trabajador_id,
+               t.dni,
+               t.cargo,
+               TRIM(COALESCE(t.nombres, '') || ' ' || COALESCE(t.apellido_paterno, '') || ' ' || COALESCE(t.apellido_materno, '')) AS nombre_completo,
+               t.correo_institucional,
+               t.correo_personal,
+               a.id AS acceso_id,
+               a.correo_electronico AS correo_guardado,
+               a.acceso_sgd AS sgd_guardado,
+               a.otros_clave
+        FROM trabajadores t
+        LEFT JOIN accesos_personal a ON a.trabajador_id = t.id
+        WHERE t.activo = 1
+        ORDER BY t.apellido_paterno ASC, t.apellido_materno ASC, t.nombres ASC
+        """
+    ).fetchall()
+    resultado = []
+    for r in rows:
+        item = dict(r)
+        correo = (
+            (item.get("correo_guardado") or "").strip()
+            or (item.get("correo_institucional") or "").strip()
+            or (item.get("correo_personal") or "").strip()
+        )
+        acceso_sgd = (item.get("sgd_guardado") or "").strip() or calcular_acceso_sgd(correo)
+        item["correo_efectivo"] = correo
+        item["acceso_sgd_efectivo"] = acceso_sgd
+        item["otros_clave"] = item.get("otros_clave") or ""
+        resultado.append(item)
+    return resultado
+
+
+@app.route("/accesos-personal")
+@permiso_requerido("accesos_personal", "ver")
+@login_required
+def accesos_personal():
+    conn = get_db()
+    ensure_accesos_schema(conn)
+    personal_accesos = _obtener_accesos_personal_lista(conn)
+    miembros_raw = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT * FROM comites_compra_miembros ORDER BY comite ASC, id ASC"
+        ).fetchall()
+    ]
+    conn.close()
+
+    comites_agrupados = {c: [] for c in COMITES_COMPRA}
+    for m in miembros_raw:
+        com = m.get("comite") or "COMITE 1"
+        if com not in comites_agrupados:
+            comites_agrupados[com] = []
+        comites_agrupados[com].append(m)
+
+    return render_template(
+        "accesos_personal.html",
+        personal_accesos=personal_accesos,
+        comites_compra=COMITES_COMPRA,
+        comites_agrupados=comites_agrupados,
+        total_miembros_comites=len(miembros_raw),
+        tab_activo=(request.args.get("tab") or "personal").strip(),
+        puede_modificar=usuario_tiene_permiso("accesos_personal", "modificar"),
+        puede_eliminar=usuario_tiene_permiso("accesos_personal", "eliminar"),
+    )
+
+
+@app.route("/accesos-personal/guardar", methods=["POST"])
+@permiso_requerido("accesos_personal", "modificar")
+@login_required
+def guardar_acceso_personal():
+    payload = request.get_json(silent=True)
+    es_json = isinstance(payload, dict)
+    src = payload if es_json else request.form
+
+    tid_raw = str(src.get("trabajador_id") or "").strip()
+    if not tid_raw.isdigit() or int(tid_raw) <= 0:
+        if es_json:
+            return jsonify(ok=False, error="Trabajador inválido."), 400
+        flash("Trabajador inválido.", "warning")
+        return redirect(url_for("accesos_personal"))
+
+    trabajador_id = int(tid_raw)
+    correo = str(src.get("correo_electronico") or "").strip()
+    acceso_sgd = str(src.get("acceso_sgd") or "").strip().upper() or calcular_acceso_sgd(correo)
+    otros_clave = str(src.get("otros_clave") or "").strip()
+
+    conn = get_db()
+    ensure_accesos_schema(conn)
+    conn.execute(
+        """
+        INSERT INTO accesos_personal (trabajador_id, correo_electronico, acceso_sgd, otros_clave, updated_at)
+        VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(trabajador_id) DO UPDATE SET
+            correo_electronico = excluded.correo_electronico,
+            acceso_sgd = excluded.acceso_sgd,
+            otros_clave = excluded.otros_clave,
+            updated_at = CURRENT_TIMESTAMP
+        """,
+        (trabajador_id, correo, acceso_sgd, otros_clave),
+    )
+    conn.commit()
+    conn.close()
+
+    if es_json:
+        return jsonify(ok=True, correo_electronico=correo, acceso_sgd=acceso_sgd, otros_clave=otros_clave)
+    flash("Acceso del personal guardado correctamente.", "success")
+    return redirect(url_for("accesos_personal"))
+
+
+@app.route("/accesos-personal/comites/guardar", methods=["POST"])
+@permiso_requerido("accesos_personal", "modificar")
+@login_required
+def guardar_miembro_comite():
+    miembro_id_raw = str(request.form.get("id") or "").strip()
+    comite = str(request.form.get("comite") or "COMITE 1").strip().upper()
+    if comite not in COMITES_COMPRA:
+        comite = "COMITE 1"
+    nombres_apellidos = str(request.form.get("nombres_apellidos") or "").strip()
+    dni = str(request.form.get("dni") or "").strip()
+    cargo = str(request.form.get("cargo") or "").strip()
+    resolucion = str(request.form.get("resolucion") or "").strip()
+    observaciones = str(request.form.get("observaciones") or "").strip()
+
+    if not nombres_apellidos or not dni or not cargo:
+        flash("Nombres y apellidos, DNI y cargo son obligatorios.", "warning")
+        return redirect(url_for("accesos_personal", tab="comites"))
+
+    archivo = request.files.get("archivo_resolucion")
+    nombre_archivo = None
+    ruta_relativa = None
+    if archivo and archivo.filename:
+        try:
+            ruta_abs, nombre_original = guardar_archivo_subido(
+                archivo, RESOLUCIONES_COMITES_FOLDER, {".pdf", ".doc", ".docx", ".jpg", ".jpeg", ".png"}
+            )
+            nombre_archivo = nombre_original
+            ruta_relativa = os.path.relpath(ruta_abs, UPLOAD_FOLDER)
+        except ValueError as err:
+            flash(str(err), "danger")
+            return redirect(url_for("accesos_personal", tab="comites"))
+
+    conn = get_db()
+    ensure_accesos_schema(conn)
+    if miembro_id_raw.isdigit() and int(miembro_id_raw) > 0:
+        miembro_id = int(miembro_id_raw)
+        if ruta_relativa:
+            conn.execute(
+                """
+                UPDATE comites_compra_miembros
+                SET comite=?, nombres_apellidos=?, dni=?, cargo=?, resolucion=?,
+                    nombre_archivo=?, ruta_archivo=?, observaciones=?, updated_at=CURRENT_TIMESTAMP
+                WHERE id=?
+                """,
+                (comite, nombres_apellidos, dni, cargo, resolucion, nombre_archivo, ruta_relativa, observaciones, miembro_id),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE comites_compra_miembros
+                SET comite=?, nombres_apellidos=?, dni=?, cargo=?, resolucion=?,
+                    observaciones=?, updated_at=CURRENT_TIMESTAMP
+                WHERE id=?
+                """,
+                (comite, nombres_apellidos, dni, cargo, resolucion, observaciones, miembro_id),
+            )
+        flash(f"Integrante de {comite} actualizado correctamente.", "success")
+    else:
+        conn.execute(
+            """
+            INSERT INTO comites_compra_miembros (
+                comite, nombres_apellidos, dni, cargo, resolucion, nombre_archivo, ruta_archivo, observaciones
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (comite, nombres_apellidos, dni, cargo, resolucion, nombre_archivo, ruta_relativa, observaciones),
+        )
+        flash(f"Integrante registrado en {comite}.", "success")
+
+    conn.commit()
+    conn.close()
+    return redirect(url_for("accesos_personal", tab="comites"))
+
+
+@app.route("/accesos-personal/comites/resolucion/<int:miembro_id>")
+@permiso_requerido("accesos_personal", "ver")
+@login_required
+def descargar_resolucion_comite(miembro_id):
+    conn = get_db()
+    ensure_accesos_schema(conn)
+    row = conn.execute(
+        "SELECT nombre_archivo, ruta_archivo FROM comites_compra_miembros WHERE id = ?",
+        (miembro_id,),
+    ).fetchone()
+    conn.close()
+    if not row or not row["ruta_archivo"]:
+        flash("No hay resolución adjunta para este integrante.", "warning")
+        return redirect(url_for("accesos_personal", tab="comites"))
+    ruta = os.path.join(UPLOAD_FOLDER, row["ruta_archivo"])
+    if not os.path.isfile(ruta):
+        flash("El archivo de resolución no se encuentra en el servidor.", "warning")
+        return redirect(url_for("accesos_personal", tab="comites"))
+    return send_file(ruta, as_attachment=True, download_name=row["nombre_archivo"] or "Resolucion.pdf")
+
+
+@app.route("/accesos-personal/comites/eliminar/<int:miembro_id>", methods=["POST"])
+@permiso_requerido("accesos_personal", "eliminar")
+@login_required
+def eliminar_miembro_comite(miembro_id):
+    conn = get_db()
+    ensure_accesos_schema(conn)
+    row = conn.execute("SELECT ruta_archivo FROM comites_compra_miembros WHERE id = ?", (miembro_id,)).fetchone()
+    if row and row["ruta_archivo"]:
+        ruta = os.path.join(UPLOAD_FOLDER, row["ruta_archivo"])
+        if os.path.isfile(ruta):
+            try:
+                os.remove(ruta)
+            except OSError:
+                pass
+    conn.execute("DELETE FROM comites_compra_miembros WHERE id = ?", (miembro_id,))
+    conn.commit()
+    conn.close()
+    flash("Integrante eliminado del comité.", "info")
+    return redirect(url_for("accesos_personal", tab="comites"))
+
+
+@app.route("/accesos-personal/excel")
+@permiso_requerido("accesos_personal", "ver")
+@login_required
+def exportar_accesos_personal_excel():
+    conn = get_db()
+    personal_accesos = _obtener_accesos_personal_lista(conn)
+    miembros_comites = [
+        dict(r)
+        for r in conn.execute("SELECT * FROM comites_compra_miembros ORDER BY comite ASC, id ASC").fetchall()
+    ]
+    conn.close()
+
+    titulo = "REGISTRO DE ACCESOS DEL PERSONAL Y COMITÉS DE COMPRA - SISGEMOSI UT APURÍMAC"
+    prefijo = "Accesos_Personal_Comites"
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Accesos Personal"
+    headers = ["N°", "Nombre del Personal", "DNI", "Cargo", "Correo Electrónico", "Acceso SGD", "OTROS / CLAVE"]
+    row_offset = agregar_encabezado_pae_excel(ws, len(headers))
+    r_title = row_offset + 1
+    r_sub = row_offset + 2
+    r_head = row_offset + 3
+
+    ws.merge_cells(start_row=r_title, start_column=1, end_row=r_title, end_column=len(headers))
+    ws.cell(row=r_title, column=1, value=titulo)
+    ws.cell(row=r_title, column=1).font = Font(name="Calibri", size=12, bold=True, color="FFFFFF")
+    ws.cell(row=r_title, column=1).fill = PatternFill(start_color="1F4E79", end_color="1F4E79", fill_type="solid")
+    ws.cell(row=r_title, column=1).alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[r_title].height = 26
+
+    ws.merge_cells(start_row=r_sub, start_column=1, end_row=r_sub, end_column=len(headers))
+    ws.cell(row=r_sub, column=1, value=f"Generado: {datetime.now().strftime('%d/%m/%Y %H:%M')}  |  Total personal: {len(personal_accesos)}")
+    ws.cell(row=r_sub, column=1).font = Font(name="Calibri", size=10, italic=True, color="1F4E79")
+    ws.cell(row=r_sub, column=1).alignment = Alignment(horizontal="center", vertical="center")
+
+    for c_num, h_txt in enumerate(headers, start=1):
+        cell = ws.cell(row=r_head, column=c_num, value=h_txt)
+        cell.fill = PatternFill(start_color="244062", end_color="244062", fill_type="solid")
+        cell.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    cur_row = r_head + 1
+    for idx, p in enumerate(personal_accesos, start=1):
+        fila = [
+            idx,
+            p.get("nombre_completo") or "-",
+            p.get("dni") or "-",
+            p.get("cargo") or "-",
+            p.get("correo_efectivo") or "-",
+            p.get("acceso_sgd_efectivo") or "-",
+            p.get("otros_clave") or "-",
+        ]
+        for c_num, val in enumerate(fila, start=1):
+            ws.cell(row=cur_row, column=c_num, value=val)
+        cur_row += 1
+
+    for col in ws.columns:
+        col_letter = openpyxl.utils.get_column_letter(col[0].column)
+        max_len = max(len(str(cell.value or "")) for cell in col[r_head - 1:cur_row]) if cur_row >= r_head else 12
+        ws.column_dimensions[col_letter].width = min(max(max_len + 4, 14), 42)
+
+    ws2 = wb.create_sheet("Comités de Compra")
+    h2 = ["N°", "Comité", "Nombres y Apellidos", "DNI", "Cargo", "Resolución de Designación", "Archivo Adjunto"]
+    ro2 = agregar_encabezado_pae_excel(ws2, len(h2))
+    rt2, rh2 = ro2 + 1, ro2 + 2
+    ws2.merge_cells(start_row=rt2, start_column=1, end_row=rt2, end_column=len(h2))
+    ws2.cell(row=rt2, column=1, value=f"{titulo} - MIEMBROS DE LOS 4 COMITÉS DE COMPRA")
+    ws2.cell(row=rt2, column=1).font = Font(name="Calibri", size=12, bold=True, color="FFFFFF")
+    ws2.cell(row=rt2, column=1).fill = PatternFill(start_color="1F4E79", end_color="1F4E79", fill_type="solid")
+    ws2.cell(row=rt2, column=1).alignment = Alignment(horizontal="center", vertical="center")
+    for c_num, h_txt in enumerate(h2, start=1):
+        cell = ws2.cell(row=rh2, column=c_num, value=h_txt)
+        cell.fill = PatternFill(start_color="244062", end_color="244062", fill_type="solid")
+        cell.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+    cr2 = rh2 + 1
+    for idx, m in enumerate(miembros_comites, start=1):
+        for c_num, val in enumerate([
+            idx, m.get("comite") or "-", m.get("nombres_apellidos") or "-",
+            m.get("dni") or "-", m.get("cargo") or "-",
+            m.get("resolucion") or "-", m.get("nombre_archivo") or "Sin archivo",
+        ], start=1):
+            ws2.cell(row=cr2, column=c_num, value=val)
+        cr2 += 1
+    for col in ws2.columns:
+        col_letter = openpyxl.utils.get_column_letter(col[0].column)
+        max_len = max(len(str(cell.value or "")) for cell in col[rh2 - 1:cr2]) if cr2 >= rh2 else 12
+        ws2.column_dimensions[col_letter].width = min(max(max_len + 4, 14), 42)
+
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return send_file(
+        buf,
+        as_attachment=True,
+        download_name=f"{prefijo}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
 
 if __name__ == "__main__":
     init_db()

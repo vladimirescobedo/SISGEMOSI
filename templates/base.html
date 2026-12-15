@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="{{ csrf_token() }}">
-    <title>SISGEMOSI - UT - PAE</title>
+    <title>{{ cpanel_config.apariencia.nombre_sistema if cpanel_config else 'SISGEMOSI - UT - PAE' }}</title>
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='logo-pae.svg', v='2') }}">
     <link rel="shortcut icon" type="image/svg+xml" href="{{ url_for('static', filename='logo-pae.svg', v='2') }}">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
@@ -20,6 +20,35 @@
         })();
     </script>
     <style>
+        {% if cpanel_config and cpanel_config.apariencia %}
+        {% set ap = cpanel_config.apariencia %}
+        .navbar {
+            background: linear-gradient(110deg, {{ ap.navbar_color }}, {{ ap.navbar_color_2 }}) !important;
+            border-bottom: 3px solid {{ ap.accent_color }} !important;
+        }
+        html:not([data-bs-theme="dark"]) body {
+            background-color: {{ ap.fondo_color }} !important;
+            {% if ap.fondo_estilo == 'solid' %}
+            background-image: none !important;
+            {% elif ap.fondo_estilo == 'gradient' %}
+            background-image: linear-gradient(135deg, {{ ap.fondo_color }} 0%, #f8fafc 100%) !important;
+            background-size: cover !important;
+            {% endif %}
+        }
+        .nav-btn-cpanel {
+            background: rgba(255, 255, 255, 0.08) !important;
+            color: #f8fafc !important;
+            border-color: rgba(255, 255, 255, 0.24) !important;
+        }
+        .nav-btn-cpanel:hover {
+            background: var(--mod-color, #0d6efd) !important;
+            color: #ffffff !important;
+            border-color: #ffffff !important;
+        }
+        .nav-btn-cpanel:hover i {
+            color: #ffffff !important;
+        }
+        {% endif %}
         {% block extra_css %}{% endblock %}
     </style>
 </head>
@@ -31,7 +60,7 @@
                 <div class="bg-white rounded p-1 me-2 d-flex align-items-center justify-content-center" style="width: 52px; height: 38px;">
                     <img src="{{ url_for('static', filename='logo-pae.svg', v='2') }}" alt="Logo del PAE" style="width: 100%; height: 100%; object-fit: contain;">
                 </div>
-                <span>SISGEMOSI - UT - PAE</span>
+                <span>{{ cpanel_config.apariencia.nombre_sistema if cpanel_config else 'SISGEMOSI - UT - PAE' }}</span>
             </a>
 
             <!-- Botón hamburguesa para móvil -->
@@ -44,39 +73,26 @@
                     <a class="btn btn-outline-light btn-sm nav-link-custom px-3" href="/" data-bs-toggle="tooltip" title="Página principal">
                         <i class="bi bi-house-door-fill me-1"></i> Menú Principal
                     </a>
-                    {% if usuario_tiene_permiso('prestamos', 'ver') %}<a class="btn btn-primary btn-sm nav-link-custom px-3" href="/prestamos" data-bs-toggle="tooltip" title="Gestión de préstamos de bienes">
-                        <i class="bi bi-laptop me-1"></i> Préstamos
-                    </a>{% endif %}
-                    {% if usuario_tiene_permiso('bienes_patrimoniales', 'ver') %}<a class="btn btn-outline-warning btn-sm nav-link-custom px-3 fw-bold" href="/bienes-patrimoniales" data-bs-toggle="tooltip" title="Ubicación física de los bienes patrimoniales">
-                        <i class="bi bi-geo-alt-fill me-1"></i> Bienes Patrimoniales CAD
-                    </a>{% endif %}
-                    {% if usuario_tiene_permiso('tokens', 'ver') %}<a class="btn btn-outline-info btn-sm nav-link-custom px-3 fw-bold" href="/tokens" data-bs-toggle="tooltip" title="Certificados y tokens digitales">
-                        <i class="bi bi-key-fill me-1"></i> Gestión de Tokens
-                    </a>{% endif %}
-                    {% if usuario_tiene_permiso('personal', 'ver') %}<a class="btn btn-info btn-sm nav-link-custom text-dark px-3 fw-bold" href="/trabajadores" data-bs-toggle="tooltip" title="Padrón de personal">
-                        <i class="bi bi-people-fill me-1"></i> Personal
-                    </a>{% endif %}
-                    {% if usuario_tiene_permiso('cargos_asignaciones', 'ver') %}<a class="btn btn-outline-light btn-sm nav-link-custom px-3 fw-bold" href="/cargos-asignaciones" data-bs-toggle="tooltip" title="Perfiles y accesos requeridos por cargo">
-                        <i class="bi bi-person-lock me-1"></i> Cargos y Sistemas Asignados
-                    </a>{% endif %}
-                    {% if usuario_tiene_permiso('actividades', 'ver') %}<a class="btn btn-warning btn-sm nav-link-custom text-dark px-3 fw-bold" href="/actividades" data-bs-toggle="tooltip" title="Bitácora de soporte TI">
-                        <i class="bi bi-calendar-check-fill me-1"></i> Actividades TI
-                    </a>{% endif %}
-                    {% if usuario_tiene_permiso('documentaria', 'ver') %}<a class="btn btn-success btn-sm nav-link-custom px-3 fw-bold" href="/gestion-documentaria" data-bs-toggle="tooltip" title="Registro de documentos oficiales">
-                        <i class="bi bi-folder-check me-1"></i> Gestión Documentaria
-                    </a>{% endif %}
-                    {% if usuario_tiene_permiso('documentaria', 'ver') %}<a class="btn btn-outline-success btn-sm nav-link-custom px-3 fw-bold" href="/analista-documental" data-bs-toggle="tooltip" title="Conexiones, referencias y análisis local de documentos SGD">
-                        <i class="bi bi-diagram-3-fill me-1"></i> Analista Documental
-                    </a>{% endif %}
-                    {% if usuario_tiene_permiso('sgd', 'ver') %}<a class="btn btn-danger btn-sm nav-link-custom px-3 fw-bold" href="/sgd" data-bs-toggle="tooltip" title="Monitor del Sistema de Gestión Documental">
-                        <i class="bi bi-file-earmark-bar-graph me-1"></i> Monitor SGD
-                    </a>{% endif %}
-                    {% if usuario_tiene_permiso('reportes', 'ver') %}<a class="btn btn-secondary btn-sm nav-link-custom px-3" href="/reportes" data-bs-toggle="tooltip" title="Reportes y trazabilidad">
-                        <i class="bi bi-bar-chart-fill me-1"></i> Reportes
-                    </a>{% endif %}
-                    {% if usuario_tiene_permiso('biblioteca', 'ver') %}<a class="btn btn-warning text-dark btn-sm nav-link-custom px-3 fw-bold" href="/biblioteca" data-bs-toggle="tooltip" title="Biblioteca virtual PAE">
-                        <i class="bi bi-collection-play-fill me-1"></i> Biblioteca PAE
-                    </a>{% endif %}
+                    {% if cpanel_config and cpanel_config.modulos %}
+                        {% for mod in cpanel_config.modulos %}
+                            {% if mod.visible_nav and modulo_cpanel_permitido(mod) %}
+                            <a class="btn btn-sm nav-link-custom px-3 fw-bold nav-btn-cpanel {% if mod.anclado %}is-pinned{% endif %}"
+                               href="{{ mod.href }}"
+                               style="--mod-color: {{ mod.color }}; border-left: 4px solid {{ mod.color }} !important;"
+                               data-bs-toggle="tooltip"
+                               title="{{ mod.tooltip or mod.titulo_inicio }}">
+                                {% if mod.anclado %}<i class="bi bi-pin-angle-fill text-warning me-1" style="font-size:0.78rem;"></i>{% endif %}
+                                <i class="bi {{ mod.icono }} me-1" style="color: {{ mod.color }}; filter: brightness(1.35);"></i> {{ mod.etiqueta_nav }}
+                            </a>
+                            {% endif %}
+                        {% endfor %}
+                    {% endif %}
+
+                    {% if session.get('usuario') %}
+                    <a class="btn btn-outline-info btn-sm nav-link-custom px-2" href="/cpanel" data-bs-toggle="tooltip" title="CPanel: Personalizar módulos, colores, etiquetas y orden">
+                        <i class="bi bi-sliders2"></i>
+                    </a>
+                    {% endif %}
 
                     <!-- Botón de Modo Diurno / Nocturno -->
                     <button id="btnThemeToggle" class="btn btn-outline-light btn-sm nav-link-custom px-2" type="button" onclick="toggleTheme()" data-bs-toggle="tooltip" title="Cambiar a Modo Nocturno / Diurno">
@@ -104,6 +120,11 @@
                             </li>
                             {% endif %}
                             <li>
+                                <a class="dropdown-item fw-bold text-info" href="/cpanel">
+                                    <i class="bi bi-sliders2 me-2"></i> CPanel (Personalizar)
+                                </a>
+                            </li>
+                            <li>
                                 <button type="button" class="dropdown-item" data-bs-toggle="modal" data-bs-target="#modalCambiarClave">
                                     <i class="bi bi-key me-2"></i> Cambiar Contraseña
                                 </button>
@@ -123,6 +144,32 @@
     </nav>
 
     <!-- Mensajes Flash -->
+    {% if alerta_backup_nas %}
+    <div class="container-fluid px-4 no-print">
+        <div class="alert {% if alerta_backup_nas.vencida %}alert-danger{% else %}alert-warning{% endif %} alert-dismissible fade show shadow-sm d-flex flex-wrap justify-content-between align-items-center gap-2" role="alert">
+            <div>
+                <i class="bi bi-hdd-rack-fill me-2 fs-5"></i>
+                <strong>Recordatorio de Backup Mensual en NAS ({{ alerta_backup_nas.nas_nombre }}):</strong>
+                {% if alerta_backup_nas.vencida %}
+                    La tarea mensual programada para el <strong>{{ alerta_backup_nas.fecha_programada }}</strong> está vencida ({{ alerta_backup_nas.dias_restantes | abs }} día(s) de retraso).
+                {% elif alerta_backup_nas.dias_restantes == 0 %}
+                    ¡Hoy (<strong>{{ alerta_backup_nas.fecha_programada }}</strong>) toca realizar el backup mensual de las máquinas de oficina en el NAS!
+                {% else %}
+                    Faltan <strong>{{ alerta_backup_nas.dias_restantes }} día(s)</strong> (fecha: <strong>{{ alerta_backup_nas.fecha_programada }}</strong>) para efectuar el backup mensual en el NAS.
+                {% endif %}
+            </div>
+            <div class="d-flex align-items-center gap-2">
+                <a href="/sistemas-operativos?tab=backups" class="btn btn-dark btn-sm fw-bold">
+                    <i class="bi bi-hdd-fill me-1"></i> Registrar Backup NAS
+                </a>
+                <a href="/actividades" class="btn btn-outline-dark btn-sm fw-bold">
+                    <i class="bi bi-calendar-check-fill me-1"></i> Ver en Tareas TI
+                </a>
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Cerrar"></button>
+            </div>
+        </div>
+    </div>
+    {% endif %}
     {% with messages = get_flashed_messages(with_categories=true) %}
         {% if messages %}
         <div class="container-fluid px-4">
@@ -178,8 +225,110 @@
     </div>
     {% endif %}
 
+    <!-- Modal de post-firmas disponible para reportes de bienes asignados. -->
+    {% if session.get('usuario') and request.endpoint in ['ver_submodulo', 'prestamos_hub', 'ver_trabajadores'] %}
+    <div class="modal fade" id="modalFirmantesReporte" tabindex="-1" aria-labelledby="modalFirmantesReporteLabel" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered">
+            <div class="modal-content shadow-lg">
+                <div class="modal-header bg-primary text-white">
+                    <h5 class="modal-title fw-bold" id="modalFirmantesReporteLabel">
+                        <i class="bi bi-pen-fill me-2"></i>Firmantes del Reporte (4 Post-Firmas)
+                    </h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="p-3 mb-3 border rounded-3 bg-body-tertiary">
+                        <label class="form-label fw-bold text-dark mb-2 d-block">
+                            <i class="bi bi-file-text-fill me-1 text-primary"></i>¿Qué tipo de acta deseas generar? *
+                        </label>
+                        <div class="row g-2">
+                            <div class="col-md-6">
+                                <input type="radio" class="btn-check" name="tipoActaReporte" id="tipoActaEntrega" value="entrega" autocomplete="off">
+                                <label class="btn btn-outline-primary w-100 fw-semibold py-2 text-start" for="tipoActaEntrega">
+                                    <i class="bi bi-box-arrow-right me-2"></i>Entrega de Bienes
+                                    <div class="small fw-normal opacity-75">ACTA DE ENTREGA DE BIENES PATRIMONIALES</div>
+                                </label>
+                            </div>
+                            <div class="col-md-6">
+                                <input type="radio" class="btn-check" name="tipoActaReporte" id="tipoActaDevolucion" value="devolucion" autocomplete="off">
+                                <label class="btn btn-outline-warning text-dark w-100 fw-semibold py-2 text-start" for="tipoActaDevolucion">
+                                    <i class="bi bi-box-arrow-in-left me-2"></i>Devolución / Recepción de Bienes
+                                    <div class="small fw-normal opacity-75">ACTA DE DEVOLUCIÓN DE BIENES PATRIMONIALES</div>
+                                </label>
+                            </div>
+                        </div>
+                        <div id="tipoActaError" class="text-danger small fw-semibold mt-2 d-none">
+                            <i class="bi bi-exclamation-circle me-1"></i>Selecciona si se trata de Entrega o Devolución de bienes antes de exportar.
+                        </div>
+                    </div>
+                    <p class="small text-muted mb-3">
+                        Selecciona o escribe los datos de las 4 personas que firmarán y sellarán al pie del reporte. Tus últimas selecciones se recuerdan automáticamente.
+                    </p>
+                    <p class="small text-primary mb-3">
+                        En una entrega, el personal de UTI entrega y el trabajador recibe. En una devolución, el trabajador devuelve y el personal de UTI recibe.
+                    </p>
+                    <div id="destinatarioFirmaReporte" class="alert alert-info py-2 small d-none"></div>
+                    <div class="row g-3">
+                        {% for cargo_idx, cargo_lbl in [(1, 'JEFE DE UNIDAD TERRITORIAL'), (2, 'ADMINISTRADORA'), (3, 'TRABAJADOR/A DESTINATARIO/A'), (4, 'PERSONAL DE UTI')] %}
+                        <div class="col-md-6">
+                            <div class="p-3 border rounded-3 bg-body-tertiary h-100">
+                                <label class="form-label fw-bold small text-primary mb-1">{{ cargo_idx }}. {{ cargo_lbl }}</label>
+                                <select class="form-select form-select-sm mb-2 sisgemosi-firma-select" data-slot="{{ cargo_idx }}">
+                                    <option value="">-- Seleccionar trabajador (o dejar en blanco / manual) --</option>
+                                    {% for tf in trabajadores_firmas_globales %}
+                                    <option value="{{ tf.id }}" data-nombre="{{ tf.nombre_firma }}" data-dni="{{ tf.dni }}">
+                                        {{ tf.nombre_firma }} ({{ tf.dni }})
+                                    </option>
+                                    {% endfor %}
+                                </select>
+                                <input type="text" id="firmaNombre_{{ cargo_idx }}" class="form-control form-control-sm mb-1" placeholder="Nombres y apellidos (manual o auto)">
+                                <input type="text" id="firmaDni_{{ cargo_idx }}" class="form-control form-control-sm" placeholder="DNI N°">
+                            </div>
+                        </div>
+                        {% endfor %}
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                    <button type="button" id="btnConfirmarFirmantes" class="btn btn-success fw-bold">
+                        <i class="bi bi-file-earmark-arrow-down-fill me-1"></i>Continuar y Exportar
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+
+    <!-- Modal Office: Cambios sin guardar antes de salir -->
+    <div class="modal fade" id="modalCambiosSinGuardar" tabindex="-1" aria-labelledby="modalCambiosSinGuardarLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content border-warning shadow-lg">
+                <div class="modal-header bg-warning text-dark">
+                    <h5 class="modal-title fw-bold" id="modalCambiosSinGuardarLabel">
+                        <i class="bi bi-exclamation-triangle-fill me-2"></i>¿Deseas guardar los cambios?
+                    </h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="mb-0">Tienes cambios pendientes por guardar en este módulo. Si sales ahora sin guardar, se perderá tu avance.</p>
+                </div>
+                <div class="modal-footer justify-content-between">
+                    <button type="button" id="btnModalNoGuardarSalir" class="btn btn-outline-danger fw-bold">
+                        <i class="bi bi-x-circle me-1"></i>No guardar
+                    </button>
+                    <div class="d-flex gap-2">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                        <button type="button" id="btnModalGuardarSalir" class="btn btn-success fw-bold">
+                            <i class="bi bi-save-fill me-1"></i>Guardar
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-    <script src="{{ url_for('static', filename='js/table-utils.js', v='2') }}"></script>
+    <script src="{{ url_for('static', filename='js/table-utils.js', v='11') }}"></script>
     <script>
         function inyectarTokensCSRF() {
             const metaToken = document.querySelector('meta[name="csrf-token"]');

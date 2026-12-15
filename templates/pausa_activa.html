@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="container-fluid px-2 px-md-4 pb-4">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+        <div>
+            <h2 class="fw-bold mb-1"><i class="bi bi-universal-access-circle text-success me-2"></i>Pausa Activa</h2>
+            <p class="text-muted mb-0">Juegos breves y silenciosos para despejarte. Puedes salir de cualquier juego cuando quieras.</p>
+        </div>
+        <span class="badge rounded-pill text-bg-success px-3 py-2"><i class="bi bi-volume-mute me-1"></i>Sin sonido</span>
+    </div>
+
+    <div id="pausaGameList" class="row g-3">
+        {% set juegos = [
+            ('minas', 'Buscaminas', 'Abre las casillas seguras y marca las minas.', 'bi-grid-3x3-gap', 'Lógica'),
+            ('sudoku', 'Sudoku rápido', 'Completa el tablero 9 × 9 sin repetir números.', 'bi-9-square', 'Lógica'),
+            ('nonograma', 'Nonograma', 'Pinta las casillas según las pistas de filas y columnas.', 'bi-border-all', 'Lógica'),
+            ('wordle', 'Wordle', 'Adivina una palabra de cinco letras en seis intentos.', 'bi-chat-square-text', 'Palabras'),
+            ('hanoi', 'Torre de Hanoi', 'Mueve los discos respetando su tamaño.', 'bi-bar-chart-steps', 'Rompecabezas'),
+            ('watersort', 'Ordenar colores', 'Agrupa cada color en un tubo.', 'bi-droplet-half', 'Rompecabezas'),
+            ('dino', 'Salto de obstáculos', 'Salta los obstáculos con espacio o clic.', 'bi-activity', 'Reflejos'),
+            ('flappy', 'Vuelo tranquilo', 'Mantén el vuelo y pasa entre las columnas.', 'bi-wind', 'Reflejos'),
+            ('snake', 'Snake', 'Recoge puntos sin chocar contigo mismo.', 'bi-arrow-up-right', 'Reflejos'),
+            ('simon', 'Simón dice', 'Repite la secuencia de casillas iluminadas.', 'bi-lightbulb', 'Memoria'),
+            ('memory', 'Memoria', 'Encuentra las ocho parejas de símbolos.', 'bi-grid', 'Memoria'),
+            ('burocrata', 'Firma de expedientes', 'Sella expedientes y mejora tu oficina virtual.', 'bi-stamp', 'Progresión'),
+            ('2048', '2048', 'Combina fichas iguales usando las flechas.', 'bi-app', 'Lógica')
+        ] %}
+        {% for id, nombre, descripcion, icono, categoria in juegos %}
+        <div class="col-12 col-sm-6 col-lg-4 col-xxl-3">
+            <button type="button" class="card h-100 w-100 text-start border-0 shadow-sm pausa-game-card"
+                    data-game="{{ id }}" aria-label="Abrir juego: {{ nombre }}">
+                <span class="card-body d-flex gap-3 align-items-start">
+                    <span class="pausa-game-icon"><i class="bi {{ icono }}"></i></span>
+                    <span>
+                        <span class="badge text-bg-light border mb-2">{{ categoria }}</span>
+                        <span class="d-block fw-bold text-body">{{ nombre }}</span>
+                        <span class="d-block small text-muted mt-1">{{ descripcion }}</span>
+                    </span>
+                </span>
+            </button>
+        </div>
+        {% endfor %}
+    </div>
+
+    <section id="pausaGamePanel" class="card border-0 shadow-sm mt-4" hidden aria-live="polite">
+        <div class="card-header bg-body d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <div>
+                <h3 id="pausaGameTitle" class="h5 fw-bold mb-0"></h3>
+                <small id="pausaGameHint" class="text-muted"></small>
+            </div>
+            <button id="pausaBackButton" type="button" class="btn btn-outline-secondary btn-sm">
+                <i class="bi bi-arrow-left me-1"></i>Volver a los juegos
+            </button>
+        </div>
+        <div class="card-body">
+            <div id="pausaGameControls" class="d-flex flex-wrap align-items-center gap-2 mb-3"></div>
+            <p id="pausaGameStatus" class="alert alert-info py-2 mb-3" role="status"></p>
+            <div id="pausaGameBoard" class="pausa-game-board"></div>
+        </div>
+    </section>
+</div>
+{% endblock %}
+
+{% block extra_css %}
+.pausa-game-card { min-height: 132px; transition: transform .15s ease, box-shadow .15s ease; }
+.pausa-game-card:hover, .pausa-game-card:focus-visible { transform: translateY(-2px); box-shadow: 0 .5rem 1rem rgba(0,0,0,.12)!important; }
+.pausa-game-icon { display:flex; align-items:center; justify-content:center; flex:0 0 46px; height:46px; border-radius:14px; color:#0f766e; background:rgba(15,118,110,.12); font-size:1.35rem; }
+.pausa-game-board { min-height: 40px; }
+.pausa-grid { display:grid; gap:4px; width:max-content; max-width:100%; margin:auto; }
+.pausa-cell { display:flex; align-items:center; justify-content:center; border:1px solid var(--bs-border-color); border-radius:6px; background:var(--bs-tertiary-bg); color:var(--bs-body-color); font-weight:700; user-select:none; }
+.pausa-cell:disabled { opacity:1; }
+.pausa-mine-grid { grid-template-columns:repeat(9,minmax(30px,38px)); }
+.pausa-mine-grid .pausa-cell { width:clamp(30px,8vw,38px); height:clamp(30px,8vw,38px); }
+.pausa-mine-grid .is-open { background:var(--bs-secondary-bg); }
+.pausa-mine-grid .is-mine { background:#dc3545; color:white; }
+.pausa-sudoku-grid { grid-template-columns:repeat(9,minmax(30px,44px)); border:2px solid var(--bs-body-color); gap:0; }
+.pausa-sudoku-grid .pausa-cell { width:clamp(30px,8vw,44px); height:clamp(34px,8vw,46px); border-radius:0; }
+.pausa-sudoku-grid .pausa-cell:nth-child(3n) { border-right:2px solid var(--bs-body-color); }
+.pausa-sudoku-grid .pausa-cell:nth-child(n+19):nth-child(-n+27), .pausa-sudoku-grid .pausa-cell:nth-child(n+46):nth-child(-n+54) { border-bottom:2px solid var(--bs-body-color); }
+.pausa-nono-grid { grid-template-columns:repeat(5,minmax(40px,58px)); }
+.pausa-nono-grid .pausa-cell { width:clamp(40px,12vw,58px); height:clamp(40px,12vw,58px); }
+.pausa-cell.is-filled { background:#0f766e; color:white; }
+.pausa-wordle-row { display:flex; gap:5px; justify-content:center; margin-bottom:5px; }
+.pausa-wordle-cell { width:46px; height:46px; border:2px solid var(--bs-border-color); display:grid; place-items:center; font-size:1.2rem; font-weight:bold; text-transform:uppercase; }
+.pausa-wordle-correct { background:#198754; color:white; border-color:#198754; }
+.pausa-wordle-present { background:#d6a400; color:white; border-color:#d6a400; }
+.pausa-wordle-absent { background:#6c757d; color:white; border-color:#6c757d; }
+.pausa-tubes { display:flex; flex-wrap:wrap; justify-content:center; gap:14px; align-items:flex-end; padding:16px 0; }
+.pausa-tube { display:flex; flex-direction:column-reverse; justify-content:flex-start; width:52px; height:166px; padding:5px; gap:3px; border:2px solid #87909a; border-top:0; border-radius:0 0 18px 18px; background:var(--bs-tertiary-bg); }
+.pausa-liquid { height:32px; border-radius:10px; }
+.pausa-selected { outline:3px solid #0d6efd; transform:translateY(-5px); }
+.pausa-hanoi-rods { display:flex; justify-content:center; align-items:flex-end; gap:22px; min-height:190px; }
+.pausa-rod { display:flex; flex-direction:column-reverse; align-items:center; justify-content:flex-start; gap:5px; width:100px; height:175px; padding:8px 4px; border-bottom:8px solid #8a6a4f; background:linear-gradient(90deg,transparent 47%,#8a6a4f 48%,#8a6a4f 52%,transparent 53%); }
+.pausa-disk { height:24px; border-radius:14px; background:#0f766e; color:white; font-size:.8rem; text-align:center; }
+.pausa-canvas { display:block; width:min(100%,640px); height:auto; margin:auto; border:1px solid var(--bs-border-color); border-radius:10px; background:#f8fafc; touch-action:manipulation; }
+.pausa-memory-grid, .pausa-simon-grid { grid-template-columns:repeat(4,minmax(58px,86px)); }
+.pausa-memory-card, .pausa-simon-button { height:72px; font-size:1.5rem; }
+.pausa-simon-grid { grid-template-columns:repeat(3,minmax(70px,100px)); }
+.pausa-simon-button { height:82px; background:#dbeafe; border:2px solid #93c5fd; border-radius:12px; }
+.pausa-simon-button.is-lit { background:#fbbf24; transform:scale(.96); }
+.pausa-2048-grid { grid-template-columns:repeat(4,minmax(60px,92px)); padding:8px; border-radius:12px; background:#bbada0; }
+.pausa-2048-cell { height:clamp(60px,15vw,92px); border-radius:8px; background:#cdc1b4; font-size:clamp(1rem,4vw,1.8rem); font-weight:bold; display:grid; place-items:center; }
+.pausa-2048-cell[data-value="2"] { background:#eee4da; }.pausa-2048-cell[data-value="4"] { background:#ede0c8; }.pausa-2048-cell[data-value="8"] { background:#f2b179;color:#fff; }.pausa-2048-cell[data-value="16"] { background:#f59563;color:#fff; }.pausa-2048-cell[data-value="32"] { background:#f67c5f;color:#fff; }.pausa-2048-cell[data-value="64"] { background:#f65e3b;color:#fff; }.pausa-2048-cell[data-value="128"],.pausa-2048-cell[data-value="256"],.pausa-2048-cell[data-value="512"],.pausa-2048-cell[data-value="1024"],.pausa-2048-cell[data-value="2048"] { background:#edcf72;color:#fff; }
+@media (max-width:575.98px) { .pausa-game-card{min-height:110px}.pausa-memory-card{height:60px}.pausa-rod{width:80px} }
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/pausa_activa.js', v='1') }}"></script>
+{% endblock %}

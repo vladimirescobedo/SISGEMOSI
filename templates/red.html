@@ -1,0 +1,835 @@
+{% extends "base.html" %}
+{% block extra_css %}
+    .gauge-needle {
+        transform-origin: 150px 150px;
+        transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .gauge-arc {
+        transition: stroke-dashoffset 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .red-stat-card {
+        border-radius: 14px;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+    }
+    .font-mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    }
+{% endblock %}
+
+{% block content %}
+<div class="container-fluid px-2 px-md-3 pb-4">
+    <!-- Encabezado -->
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3 mb-4">
+        <div>
+            <span class="badge bg-primary mb-1"><i class="bi bi-shield-lock-fill me-1"></i> SOLO ADMINISTRADORES</span>
+            <h3 class="fw-bold mb-1"><i class="bi bi-hdd-network-fill text-primary me-2"></i>Centro de Diagnóstico e Inventario de Red</h3>
+            <p class="text-muted mb-0 small">
+                Detecta equipos conectados en la oficina (laptops, celulares, PCs, impresoras), mide la velocidad de internet, asigna responsables y exporta reportes.
+            </p>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <button type="button" class="btn btn-outline-primary btn-sm fw-bold" onclick="abrirModalManual()">
+                <i class="bi bi-plus-circle me-1"></i> Registrar Equipo Manualmente
+            </button>
+        </div>
+    </div>
+
+    {% if network_error %}
+    <div class="alert alert-warning alert-dismissible fade show shadow-sm" role="alert">
+        <i class="bi bi-exclamation-triangle-fill me-2"></i>
+        <strong>Aviso de entorno de red:</strong> {{ network_error }}
+        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Cerrar"></button>
+    </div>
+    {% endif %}
+
+    <div id="errorBox" class="alert alert-danger d-none shadow-sm" role="alert"></div>
+    <div id="successBox" class="alert alert-success d-none shadow-sm" role="alert"></div>
+
+    <!-- ==================== SECCIÓN 1: VELOCIDAD DE INTERNET ==================== -->
+    <div class="card shadow-sm border-0 rounded-4 mb-4">
+        <div class="card-header bg-transparent border-bottom py-3 d-flex flex-column flex-sm-row justify-content-between align-items-sm-center gap-3">
+            <div>
+                <span class="text-uppercase fw-bold text-success small">Sección 1</span>
+                <h5 class="fw-bold mb-0">Prueba de Velocidad de Internet y Latencia</h5>
+                <small id="speedProvider" class="text-muted">
+                    {% if ultimo_speedtest %}
+                        Última medición: {{ ultimo_speedtest.fecha_prueba }} • Proveedor: {{ ultimo_speedtest.provider }}
+                    {% else %}
+                        Haz clic en iniciar para medir descarga, subida y pings.
+                    {% endif %}
+                </small>
+            </div>
+            <button id="btnSpeed" type="button" onclick="probarVelocidad()" class="btn btn-success fw-bold px-4">
+                <i class="bi bi-speedometer2 me-1"></i> Iniciar Prueba de Velocidad
+            </button>
+        </div>
+        <div class="card-body">
+            <div class="row g-4 mb-3">
+                <div class="col-md-6">
+                    <div class="p-3 rounded-4 border text-center bg-body-tertiary">
+                        <p class="text-uppercase fw-bold text-success small mb-1">Velocidad de Descarga</p>
+                        <svg viewBox="0 0 300 180" style="width: 240px; height: 145px;">
+                            <defs>
+                                <linearGradient id="gradDl" x1="0%" y1="0%" x2="100%" y2="0%">
+                                    <stop offset="0%" stop-color="#ef4444" />
+                                    <stop offset="50%" stop-color="#f59e0b" />
+                                    <stop offset="100%" stop-color="#10b981" />
+                                </linearGradient>
+                            </defs>
+                            <path d="M 30 150 A 120 120 0 0 1 270 150" fill="none" stroke="#cbd5e1" stroke-width="18" stroke-linecap="round" />
+                            <path id="arcDl" class="gauge-arc" d="M 30 150 A 120 120 0 0 1 270 150" fill="none" stroke="url(#gradDl)" stroke-width="18"
+                                stroke-linecap="round" stroke-dasharray="377" stroke-dashoffset="377" />
+                            <text x="20" y="172" fill="#64748b" font-size="11" font-family="monospace">0</text>
+                            <text x="142" y="24" fill="#64748b" font-size="11" font-family="monospace">50</text>
+                            <text x="255" y="172" fill="#64748b" font-size="11" font-family="monospace">100+</text>
+                            <g id="needleDl" class="gauge-needle" style="transform: rotate(-90deg);">
+                                <polygon points="146,150 154,150 150,42" fill="#334155" />
+                                <circle cx="150" cy="150" r="9" fill="#10b981" stroke="#ffffff" stroke-width="3" />
+                            </g>
+                        </svg>
+                        <div>
+                            <span id="valDl" class="fs-2 font-mono fw-bold text-success">{{ '%.2f'|format(ultimo_speedtest.download_mbps) if ultimo_speedtest else '0.00' }}</span>
+                            <span class="text-muted small">Mbps</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-6">
+                    <div class="p-3 rounded-4 border text-center bg-body-tertiary">
+                        <p class="text-uppercase fw-bold text-primary small mb-1">Velocidad de Subida</p>
+                        <svg viewBox="0 0 300 180" style="width: 240px; height: 145px;">
+                            <defs>
+                                <linearGradient id="gradUl" x1="0%" y1="0%" x2="100%" y2="0%">
+                                    <stop offset="0%" stop-color="#6366f1" />
+                                    <stop offset="50%" stop-color="#3b82f6" />
+                                    <stop offset="100%" stop-color="#06b6d4" />
+                                </linearGradient>
+                            </defs>
+                            <path d="M 30 150 A 120 120 0 0 1 270 150" fill="none" stroke="#cbd5e1" stroke-width="18" stroke-linecap="round" />
+                            <path id="arcUl" class="gauge-arc" d="M 30 150 A 120 120 0 0 1 270 150" fill="none" stroke="url(#gradUl)" stroke-width="18"
+                                stroke-linecap="round" stroke-dasharray="377" stroke-dashoffset="377" />
+                            <text x="20" y="172" fill="#64748b" font-size="11" font-family="monospace">0</text>
+                            <text x="142" y="24" fill="#64748b" font-size="11" font-family="monospace">50</text>
+                            <text x="255" y="172" fill="#64748b" font-size="11" font-family="monospace">100+</text>
+                            <g id="needleUl" class="gauge-needle" style="transform: rotate(-90deg);">
+                                <polygon points="146,150 154,150 150,42" fill="#334155" />
+                                <circle cx="150" cy="150" r="9" fill="#3b82f6" stroke="#ffffff" stroke-width="3" />
+                            </g>
+                        </svg>
+                        <div>
+                            <span id="valUl" class="fs-2 font-mono fw-bold text-primary">{{ '%.2f'|format(ultimo_speedtest.upload_mbps) if ultimo_speedtest else '0.00' }}</span>
+                            <span class="text-muted small">Mbps</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="row g-3">
+                <div class="col-md-6">
+                    <div class="p-3 rounded-3 border d-flex justify-content-between align-items-center">
+                        <div>
+                            <div class="text-uppercase small fw-bold text-muted">Ping Internet (Google DNS)</div>
+                            <div class="font-mono small text-muted">Destino: 8.8.8.8</div>
+                        </div>
+                        <div id="pingInet" class="fs-4 font-mono fw-bold text-warning">
+                            {{ (ultimo_speedtest.ping_internet_ms|string ~ ' ms') if ultimo_speedtest and ultimo_speedtest.ping_internet_ms is not none else '- ms' }}
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-6">
+                    <div class="p-3 rounded-3 border d-flex justify-content-between align-items-center">
+                        <div>
+                            <div class="text-uppercase small fw-bold text-muted">Ping Red Local</div>
+                            <div class="font-mono small text-muted">Destino: Gateway / Red local</div>
+                        </div>
+                        <div id="pingLocal" class="fs-4 font-mono fw-bold text-success">
+                            {{ (ultimo_speedtest.ping_local_ms|string ~ ' ms') if ultimo_speedtest and ultimo_speedtest.ping_local_ms is not none else '- ms' }}
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== SECCIÓN 2: RASTREO EN VIVO DE RED LOCAL ==================== -->
+    <div class="card shadow-sm border-0 rounded-4 mb-4">
+        <div class="card-header bg-transparent border-bottom py-3 d-flex flex-column flex-sm-row justify-content-between align-items-sm-center gap-3">
+            <div>
+                <span class="text-uppercase fw-bold text-primary small">Sección 2</span>
+                <h5 class="fw-bold mb-0">Datos de Red Local y Rastreo en Tiempo Real</h5>
+                <small class="text-muted">Detecta laptops, celulares, PCs y conflictos de IP en la oficina. Los equipos ya guardados se actualizan automáticamente.</small>
+            </div>
+            <button id="btnScan" type="button" onclick="escanearRed()" class="btn btn-primary fw-bold px-4">
+                <i class="bi bi-radar me-1"></i> Iniciar Rastreo de Red
+            </button>
+        </div>
+        <div class="card-body">
+            <div class="row g-3 mb-4">
+                <div class="col-6 col-md-3">
+                    <div class="p-3 red-stat-card bg-body-tertiary h-100">
+                        <div class="text-uppercase small text-muted fw-bold">IP del Servidor</div>
+                        <div id="infoIp" class="fs-5 font-mono fw-bold text-success mt-1">{{ network_info.local_ip }}</div>
+                    </div>
+                </div>
+                <div class="col-6 col-md-3">
+                    <div class="p-3 red-stat-card bg-body-tertiary h-100">
+                        <div class="text-uppercase small text-muted fw-bold">Subred (CIDR)</div>
+                        <div id="infoCidr" class="fs-5 font-mono fw-bold text-primary mt-1">{{ network_info.cidr }}</div>
+                    </div>
+                </div>
+                <div class="col-6 col-md-3">
+                    <div class="p-3 red-stat-card bg-body-tertiary h-100">
+                        <div class="text-uppercase small text-muted fw-bold">Máscara de Red</div>
+                        <div id="infoMask" class="fs-5 font-mono fw-bold mt-1">{{ network_info.subnet_mask }}</div>
+                    </div>
+                </div>
+                <div class="col-6 col-md-3">
+                    <div class="p-3 red-stat-card bg-body-tertiary h-100">
+                        <div class="text-uppercase small text-muted fw-bold">Puerta de Enlace</div>
+                        <div id="infoGw" class="fs-5 font-mono fw-bold text-warning mt-1">{{ network_info.gateway }}</div>
+                    </div>
+                </div>
+            </div>
+
+            <div id="dupAlert" class="alert alert-danger d-none mb-3">
+                <div class="fw-bold"><i class="bi bi-exclamation-octagon-fill me-1"></i> ¡ALERTA: Conflicto de IP Duplicada detectado!</div>
+                <ul id="dupList" class="mb-0 mt-1 small font-mono"></ul>
+            </div>
+
+            <div class="d-flex flex-column flex-sm-row justify-content-between align-items-sm-center gap-2 mb-3">
+                <div class="d-flex align-items-center gap-2 flex-wrap">
+                    <span class="fw-bold">Equipos Detectados</span>
+                    <span id="badgeCount" class="badge bg-primary rounded-pill">0</span>
+                    <span id="infoMetodo" class="badge bg-secondary d-none"></span>
+                </div>
+                <input id="searchScanInput" type="text" class="form-control form-control-sm" style="max-width: 320px;"
+                    placeholder="Filtrar rastreo por IP, MAC, host o trabajador..." oninput="filtrarRastreo()">
+            </div>
+
+            <div class="table-responsive">
+                <table class="table table-hover align-middle table-sm" data-no-export="1">
+                    <thead class="table-light">
+                        <tr>
+                            <th>IP</th>
+                            <th>Host / Fabricante</th>
+                            <th>MAC</th>
+                            <th>Tipo Detectado</th>
+                            <th>Trabajador Asignado</th>
+                            <th>Latencia / Pérdida</th>
+                            <th>Salud</th>
+                            <th class="text-end">Acción</th>
+                        </tr>
+                    </thead>
+                    <tbody id="scanTableBody">
+                        <tr>
+                            <td colspan="8" class="text-center text-muted py-4">
+                                Haz clic en <strong>Iniciar Rastreo de Red</strong> para detectar los equipos conectados en este momento.
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== SECCIÓN 3: INVENTARIO GUARDADO Y REPORTES ==================== -->
+    <div class="card shadow-sm border-0 rounded-4">
+        <div class="card-header bg-transparent border-bottom py-3 d-flex flex-column flex-lg-row justify-content-between align-items-lg-center gap-3">
+            <div>
+                <span class="text-uppercase fw-bold text-info small">Sección 3</span>
+                <h5 class="fw-bold mb-0">
+                    Inventario Guardado y Asignación a Personal
+                    <span id="savedCountBadge" class="badge bg-info text-dark rounded-pill ms-1">{{ dispositivos_guardados|length }}</span>
+                </h5>
+                <small class="text-muted">Registro persistente de laptops, celulares y equipos asignados a trabajadores.</small>
+            </div>
+            <div class="d-flex flex-wrap gap-2">
+                <button type="button" class="btn btn-danger btn-sm fw-bold" onclick="descargarReporte('pdf')">
+                    <i class="bi bi-file-earmark-pdf-fill me-1"></i> Reporte PDF
+                </button>
+                <button type="button" class="btn btn-success btn-sm fw-bold" onclick="descargarReporte('excel')">
+                    <i class="bi bi-file-earmark-excel-fill me-1"></i> Reporte Excel
+                </button>
+                <button type="button" class="btn btn-warning text-dark btn-sm fw-bold" onclick="descargarReporte('jpg')">
+                    <i class="bi bi-file-earmark-image-fill me-1"></i> Reporte JPG
+                </button>
+            </div>
+        </div>
+        <div class="card-body">
+            <div class="row g-2 mb-3">
+                <div class="col-md-3">
+                    <select id="filterTipo" class="form-select form-select-sm" onchange="filtrarGuardados()">
+                        <option value="TODOS">Todos los tipos de equipo</option>
+                        {% for tipo in device_types %}
+                        <option value="{{ tipo }}">{{ tipo }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-4">
+                    <select id="filterTrabajador" class="form-select form-select-sm" onchange="filtrarGuardados()">
+                        <option value="">Todos los trabajadores</option>
+                        <option value="SIN_ASIGNAR">-- Solo sin asignar --</option>
+                        {% for t in trabajadores %}
+                        <option value="{{ t.id }}">{{ t.nombres }} {{ t.apellido_paterno }} {{ t.apellido_materno }} ({{ t.dni }})</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-2">
+                    <select id="filterSalud" class="form-select form-select-sm" onchange="filtrarGuardados()">
+                        <option value="TODOS">Todas las saludes</option>
+                        <option value="ok">ÓPTIMO</option>
+                        <option value="warning">LENTO / WI-FI DÉBIL</option>
+                        <option value="critical">FALLA / INESTABLE</option>
+                        <option value="firewall">FIREWALL</option>
+                    </select>
+                </div>
+                <div class="col-md-3">
+                    <input id="filterQuery" type="text" class="form-control form-control-sm"
+                        placeholder="Buscar IP, MAC, trabajador, host..." oninput="filtrarGuardados()">
+                </div>
+            </div>
+
+            <div class="table-responsive">
+                <table class="table table-hover align-middle table-sm" data-no-export="1">
+                    <thead class="table-light">
+                        <tr>
+                            <th>IP</th>
+                            <th>MAC</th>
+                            <th>Host / Fabricante</th>
+                            <th>Tipo</th>
+                            <th>Trabajador Asignado</th>
+                            <th>Salud</th>
+                            <th>Observaciones</th>
+                            <th class="text-end">Acciones</th>
+                        </tr>
+                    </thead>
+                    <tbody id="savedTableBody"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modal Guardar / Editar Dispositivo -->
+<div class="modal fade" id="modalDispositivoRed" tabindex="-1" aria-labelledby="modalDispositivoRedLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+        <div class="modal-content">
+            <form id="formDispositivoRed" onsubmit="guardarDispositivo(event)">
+                <div class="modal-header bg-primary text-white">
+                    <h5 class="modal-title fw-bold" id="modalDispositivoRedLabel">
+                        <i class="bi bi-hdd-network me-2"></i>Guardar / Asignar Dispositivo de Red
+                    </h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+                </div>
+                <div class="modal-body">
+                    <input type="hidden" id="devId" value="">
+                    <input type="hidden" id="devStatus" value="up">
+                    <input type="hidden" id="devLatency" value="">
+                    <input type="hidden" id="devLoss" value="0">
+                    <input type="hidden" id="devHealth" value="ok">
+
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label class="form-label fw-bold">Dirección IP <span class="text-danger">*</span></label>
+                            <input type="text" id="devIp" class="form-control font-mono" required placeholder="Ej: 192.168.1.45">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label fw-bold">Dirección MAC</label>
+                            <input type="text" id="devMac" class="form-control font-mono" placeholder="Ej: AA:BB:CC:DD:EE:FF">
+                            <div class="form-text">Se usa como identificador único para mantener la asignación aunque cambie la IP.</div>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label fw-bold">Nombre de Host</label>
+                            <input type="text" id="devHostname" class="form-control" placeholder="Ej: LAPTOP-UT-01">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label fw-bold">Fabricante / Marca</label>
+                            <input type="text" id="devVendor" class="form-control" placeholder="Ej: Lenovo, Samsung, Apple, HP...">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label fw-bold">Tipo de Dispositivo <span class="text-danger">*</span></label>
+                            <select id="devType" class="form-select" required>
+                                {% for tipo in device_types %}
+                                <option value="{{ tipo }}">{{ tipo }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label fw-bold">Trabajador Asignado</label>
+                            <select id="devTrabajador" class="form-select">
+                                <option value="">-- Sin asignar --</option>
+                                {% for t in trabajadores %}
+                                <option value="{{ t.id }}">{{ t.nombres }} {{ t.apellido_paterno }} {{ t.apellido_materno }} ({{ t.dni }}){% if t.cargo %} - {{ t.cargo }}{% endif %}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label fw-bold">Observaciones</label>
+                            <textarea id="devObservaciones" class="form-control" rows="2" placeholder="Ej: Laptop asignada para trabajo remoto / Celular personal autorizado para Wi-Fi..."></textarea>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                    <button type="submit" id="btnGuardarDev" class="btn btn-primary fw-bold">
+                        <i class="bi bi-save me-1"></i> Guardar Cambios
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    let scannedDevices = [];
+    let savedDevices = {{ dispositivos_guardados|tojson }};
+    let speedAnimInterval = null;
+    let modalDispositivo = null;
+
+    document.addEventListener("DOMContentLoaded", function () {
+        modalDispositivo = new bootstrap.Modal(document.getElementById("modalDispositivoRed"));
+        {% if ultimo_speedtest %}
+        setGauge("Dl", {{ ultimo_speedtest.download_mbps or 0 }});
+        setGauge("Ul", {{ ultimo_speedtest.upload_mbps or 0 }});
+        {% endif %}
+        renderGuardados();
+    });
+
+    function getCsrfToken() {
+        const meta = document.querySelector('meta[name="csrf-token"]');
+        return meta ? meta.content : "";
+    }
+
+    function escapeHtml(value) {
+        return String(value ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+    }
+
+    function showError(msg) {
+        const box = document.getElementById("errorBox");
+        box.textContent = msg;
+        box.classList.remove("d-none");
+        document.getElementById("successBox").classList.add("d-none");
+    }
+
+    function showSuccess(msg) {
+        const box = document.getElementById("successBox");
+        box.textContent = msg;
+        box.classList.remove("d-none");
+        document.getElementById("errorBox").classList.add("d-none");
+    }
+
+    function setGauge(prefix, mbps) {
+        const maxScale = 100;
+        const clamped = Math.max(0, Math.min(Number(mbps) || 0, maxScale));
+        const angle = -90 + (clamped / maxScale) * 180;
+        const dashOffset = 377 - (clamped / maxScale) * 377;
+        document.getElementById("needle" + prefix).style.transform = `rotate(${angle}deg)`;
+        document.getElementById("arc" + prefix).style.strokeDashoffset = dashOffset;
+        document.getElementById("val" + prefix).innerText = (Number(mbps) || 0).toFixed(2);
+    }
+
+    function badgeTipo(tipo) {
+        const icons = {
+            "Laptop": "bi-laptop text-primary",
+            "Celular": "bi-phone text-success",
+            "PC": "bi-pc-display text-info",
+            "Tablet": "bi-tablet text-warning",
+            "Impresora": "bi-printer text-secondary",
+            "Router / AP": "bi-router text-danger",
+        };
+        const icon = icons[tipo] || "bi-hdd-network text-muted";
+        return `<span class="badge bg-body-secondary text-body border"><i class="bi ${icon} me-1"></i>${escapeHtml(tipo || "Por revisar")}</span>`;
+    }
+
+    function badgeSalud(health) {
+        if (health === "critical") {
+            return `<span class="badge bg-danger">FALLA / INESTABLE</span>`;
+        }
+        if (health === "warning") {
+            return `<span class="badge bg-warning text-dark">LENTO / WI-FI DÉBIL</span>`;
+        }
+        if (health === "firewall") {
+            return `<span class="badge bg-info text-dark">FIREWALL (SIN PING)</span>`;
+        }
+        return `<span class="badge bg-success">ÓPTIMO</span>`;
+    }
+
+    async function probarVelocidad() {
+        const btn = document.getElementById("btnSpeed");
+        document.getElementById("errorBox").classList.add("d-none");
+        btn.disabled = true;
+        btn.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>Midiendo...`;
+        document.getElementById("speedProvider").innerText = "Ejecutando prueba de descarga, subida y pings...";
+        document.getElementById("pingInet").innerText = "...";
+        document.getElementById("pingLocal").innerText = "...";
+
+        let step = 0;
+        clearInterval(speedAnimInterval);
+        speedAnimInterval = setInterval(() => {
+            step += 0.45;
+            setGauge("Dl", Math.max(4, 30 + Math.sin(step) * 25 + Math.cos(step * 1.6) * 15));
+            setGauge("Ul", Math.max(4, 35 + Math.cos(step * 1.1) * 25 + Math.sin(step * 1.8) * 12));
+        }, 250);
+
+        try {
+            const res = await fetch("/api/red/speedtest");
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || "Error en prueba de velocidad");
+            clearInterval(speedAnimInterval);
+            setGauge("Dl", data.download_mbps);
+            setGauge("Ul", data.upload_mbps);
+            document.getElementById("pingInet").innerText = data.ping_internet_ms !== null ? `${data.ping_internet_ms} ms` : "Sin resp.";
+            document.getElementById("pingLocal").innerText = data.ping_local_ms !== null ? `${data.ping_local_ms} ms` : "Sin resp.";
+            document.getElementById("speedProvider").innerText = "Prueba completada • Servidor: " + data.provider;
+        } catch (err) {
+            clearInterval(speedAnimInterval);
+            setGauge("Dl", 0);
+            setGauge("Ul", 0);
+            showError("Error en test de velocidad: " + err.message);
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = `<i class="bi bi-speedometer2 me-1"></i> Iniciar Prueba de Velocidad`;
+        }
+    }
+
+    async function escanearRed() {
+        const btn = document.getElementById("btnScan");
+        const tbody = document.getElementById("scanTableBody");
+        const dupAlert = document.getElementById("dupAlert");
+        document.getElementById("errorBox").classList.add("d-none");
+        dupAlert.classList.add("d-none");
+
+        btn.disabled = true;
+        btn.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>Rastreando red...`;
+        tbody.innerHTML = `<tr><td colspan="8" class="text-center text-primary py-4"><span class="spinner-border spinner-border-sm me-2"></span>Escaneando subred, identificando equipos y midiendo latencia...</td></tr>`;
+
+        try {
+            const res = await fetch("/api/red/escanear");
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || "No se pudo completar el escaneo.");
+
+            document.getElementById("infoIp").innerText = data.network.local_ip;
+            document.getElementById("infoCidr").innerText = data.network.cidr;
+            document.getElementById("infoMask").innerText = data.network.subnet_mask;
+            document.getElementById("infoGw").innerText = data.network.gateway;
+            document.getElementById("badgeCount").innerText = data.total_devices;
+
+            const metodoEl = document.getElementById("infoMetodo");
+            metodoEl.innerText = "Motor: " + data.network.metodo;
+            metodoEl.classList.remove("d-none");
+
+            if (data.duplicates && data.duplicates.length > 0) {
+                document.getElementById("dupList").innerHTML = data.duplicates
+                    .map(d => `<li>IP <strong>${escapeHtml(d.ip)}</strong> reclamada por múltiples MACs: ${escapeHtml(d.macs.join(" y "))}</li>`)
+                    .join("");
+                dupAlert.classList.remove("d-none");
+            }
+
+            scannedDevices = data.devices || [];
+            filtrarRastreo();
+            await recargarGuardados();
+        } catch (err) {
+            showError("Error al escanear red: " + err.message);
+            tbody.innerHTML = `<tr><td colspan="8" class="text-center text-danger py-4">No se pudo completar el escaneo.</td></tr>`;
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = `<i class="bi bi-radar me-1"></i> Iniciar Rastreo de Red`;
+        }
+    }
+
+    function filtrarRastreo() {
+        const q = normalizarTextoBusqueda(document.getElementById("searchScanInput").value || "").trim();
+        const filtered = scannedDevices.filter(d =>
+            normalizarTextoBusqueda(d.ip).includes(q) ||
+            normalizarTextoBusqueda(d.mac).includes(q) ||
+            normalizarTextoBusqueda(d.hostname).includes(q) ||
+            normalizarTextoBusqueda(d.vendor).includes(q) ||
+            normalizarTextoBusqueda(d.device_type).includes(q) ||
+            normalizarTextoBusqueda(d.trabajador_nombre).includes(q)
+        );
+        renderRastreo(filtered);
+    }
+
+    function renderRastreo(list) {
+        const tbody = document.getElementById("scanTableBody");
+        if (!list.length) {
+            tbody.innerHTML = `<tr><td colspan="8" class="text-center text-muted py-4">No se encontraron equipos con el criterio indicado.</td></tr>`;
+            return;
+        }
+        tbody.innerHTML = list.map((d, idx) => {
+            const latText = d.latency_ms !== null && d.latency_ms !== undefined ? `${d.latency_ms} ms` : "Bloqueado";
+            const lossText = d.health === "firewall" ? "N/A" : `${d.packet_loss ?? 0}%`;
+            const trabajadorHtml = d.trabajador_id
+                ? `<div class="fw-bold text-success small">${escapeHtml(d.trabajador_nombre)}</div><div class="text-muted" style="font-size:0.75rem;">${escapeHtml(d.trabajador_cargo || "")}</div>`
+                : `<span class="text-muted small">Sin asignar</span>`;
+            const btnLabel = d.saved ? `<i class="bi bi-pencil-square me-1"></i>Editar` : `<i class="bi bi-save me-1"></i>Guardar / Asignar`;
+            const btnClass = d.saved ? "btn-outline-primary" : "btn-primary";
+            const encoded = encodeURIComponent(JSON.stringify(d));
+            return `
+                <tr>
+                    <td class="font-mono fw-bold text-primary">${escapeHtml(d.ip)}</td>
+                    <td>
+                        <div class="fw-semibold">${escapeHtml(d.hostname)}</div>
+                        <div class="text-muted small">${escapeHtml(d.vendor || "Red Local")}</div>
+                    </td>
+                    <td class="font-mono small">${escapeHtml(d.mac)}</td>
+                    <td>${badgeTipo(d.device_type)}</td>
+                    <td>${trabajadorHtml}</td>
+                    <td class="font-mono small">${latText} / ${lossText}</td>
+                    <td>${badgeSalud(d.health)}</td>
+                    <td class="text-end">
+                        <button type="button" class="btn ${btnClass} btn-sm" onclick="abrirModalDesdeEscaneo('${encoded}')">
+                            ${btnLabel}
+                        </button>
+                    </td>
+                </tr>
+            `;
+        }).join("");
+    }
+
+    function abrirModalDesdeEscaneo(encodedJson) {
+        const d = JSON.parse(decodeURIComponent(encodedJson));
+        document.getElementById("modalDispositivoRedLabel").innerHTML =
+            d.saved
+                ? `<i class="bi bi-pencil-square me-2"></i>Editar Dispositivo de Red`
+                : `<i class="bi bi-save me-2"></i>Guardar y Asignar Dispositivo`;
+        document.getElementById("devId").value = d.saved_id || "";
+        document.getElementById("devIp").value = d.ip || "";
+        document.getElementById("devMac").value = d.mac_normalized || (d.mac !== "Desconocida" && d.mac !== "Local / Sin MAC" ? d.mac : "");
+        document.getElementById("devHostname").value = d.hostname || "";
+        document.getElementById("devVendor").value = d.vendor || "Red Local";
+        document.getElementById("devType").value = d.device_type || "Por revisar";
+        document.getElementById("devTrabajador").value = d.trabajador_id ? String(d.trabajador_id) : "";
+        document.getElementById("devObservaciones").value = d.observaciones || "";
+        document.getElementById("devStatus").value = d.status || "up";
+        document.getElementById("devLatency").value = d.latency_ms ?? "";
+        document.getElementById("devLoss").value = d.packet_loss ?? 0;
+        document.getElementById("devHealth").value = d.health || "ok";
+        modalDispositivo.show();
+    }
+
+    function abrirModalManual() {
+        document.getElementById("modalDispositivoRedLabel").innerHTML =
+            `<i class="bi bi-plus-circle me-2"></i>Registrar Dispositivo Manualmente`;
+        document.getElementById("devId").value = "";
+        document.getElementById("devIp").value = "";
+        document.getElementById("devMac").value = "";
+        document.getElementById("devHostname").value = "";
+        document.getElementById("devVendor").value = "";
+        document.getElementById("devType").value = "Laptop";
+        document.getElementById("devTrabajador").value = "";
+        document.getElementById("devObservaciones").value = "";
+        document.getElementById("devStatus").value = "up";
+        document.getElementById("devLatency").value = "";
+        document.getElementById("devLoss").value = "0";
+        document.getElementById("devHealth").value = "ok";
+        modalDispositivo.show();
+    }
+
+    function abrirModalEditarGuardado(id) {
+        const d = savedDevices.find(item => item.id === id);
+        if (!d) return;
+        document.getElementById("modalDispositivoRedLabel").innerHTML =
+            `<i class="bi bi-pencil-square me-2"></i>Modificar Dispositivo Guardado`;
+        document.getElementById("devId").value = d.id;
+        document.getElementById("devIp").value = d.ip_address || "";
+        document.getElementById("devMac").value = d.mac_address || "";
+        document.getElementById("devHostname").value = d.hostname || "";
+        document.getElementById("devVendor").value = d.vendor || "Red Local";
+        document.getElementById("devType").value = d.device_type || "Por revisar";
+        document.getElementById("devTrabajador").value = d.trabajador_id ? String(d.trabajador_id) : "";
+        document.getElementById("devObservaciones").value = d.observaciones || "";
+        document.getElementById("devStatus").value = d.last_status || "up";
+        document.getElementById("devLatency").value = d.last_latency_ms ?? "";
+        document.getElementById("devLoss").value = d.last_packet_loss ?? 0;
+        document.getElementById("devHealth").value = d.last_health || "ok";
+        modalDispositivo.show();
+    }
+
+    async function guardarDispositivo(e) {
+        e.preventDefault();
+        const id = document.getElementById("devId").value.trim();
+        const url = id ? `/api/red/dispositivos/${id}/editar` : `/api/red/dispositivos`;
+        const payload = {
+            id: id || null,
+            ip_address: document.getElementById("devIp").value.trim(),
+            mac_address: document.getElementById("devMac").value.trim(),
+            hostname: document.getElementById("devHostname").value.trim(),
+            vendor: document.getElementById("devVendor").value.trim(),
+            device_type: document.getElementById("devType").value,
+            trabajador_id: document.getElementById("devTrabajador").value || null,
+            observaciones: document.getElementById("devObservaciones").value.trim(),
+            last_status: document.getElementById("devStatus").value,
+            last_latency_ms: document.getElementById("devLatency").value || null,
+            last_packet_loss: document.getElementById("devLoss").value || 0,
+            last_health: document.getElementById("devHealth").value || "ok",
+        };
+
+        const btn = document.getElementById("btnGuardarDev");
+        btn.disabled = true;
+        try {
+            const res = await fetch(url, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-CSRFToken": getCsrfToken(),
+                },
+                body: JSON.stringify(payload),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || "No se pudo guardar el dispositivo.");
+            savedDevices = data.dispositivos || [];
+            modalDispositivo.hide();
+            showSuccess("Dispositivo guardado y actualizado correctamente.");
+            filtrarGuardados();
+
+            // Sincronizar vista de escaneo si existe
+            if (scannedDevices.length) {
+                const matchSaved = savedDevices.find(s => s.id === data.id);
+                if (matchSaved) {
+                    scannedDevices = scannedDevices.map(sc => {
+                        const sameMac = matchSaved.mac_address && sc.mac_normalized === matchSaved.mac_address;
+                        const sameIp = sc.ip === matchSaved.ip_address;
+                        if (sameMac || sameIp) {
+                            return {
+                                ...sc,
+                                saved: true,
+                                saved_id: matchSaved.id,
+                                device_type: matchSaved.device_type,
+                                vendor: matchSaved.vendor,
+                                trabajador_id: matchSaved.trabajador_id,
+                                trabajador_nombre: matchSaved.trabajador_nombre,
+                                trabajador_cargo: matchSaved.trabajador_cargo,
+                                observaciones: matchSaved.observaciones,
+                            };
+                        }
+                        return sc;
+                    });
+                    filtrarRastreo();
+                }
+            }
+        } catch (err) {
+            showError(err.message);
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    async function eliminarDispositivo(id, ip) {
+        if (!confirm(`¿Seguro que deseas eliminar el registro del dispositivo ${ip} del inventario de red?`)) return;
+        try {
+            const res = await fetch(`/api/red/dispositivos/${id}/eliminar`, {
+                method: "POST",
+                headers: {
+                    "X-CSRFToken": getCsrfToken(),
+                },
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || "No se pudo eliminar el dispositivo.");
+            savedDevices = data.dispositivos || [];
+            showSuccess(`Dispositivo ${ip} eliminado correctamente.`);
+            filtrarGuardados();
+            if (scannedDevices.length) {
+                scannedDevices = scannedDevices.map(sc =>
+                    sc.saved_id === id
+                        ? { ...sc, saved: false, saved_id: null, trabajador_id: null, trabajador_nombre: "Sin asignar", trabajador_cargo: "-" }
+                        : sc
+                );
+                filtrarRastreo();
+            }
+        } catch (err) {
+            showError(err.message);
+        }
+    }
+
+    async function recargarGuardados() {
+        const res = await fetch("/api/red/dispositivos");
+        if (!res.ok) return;
+        const data = await res.json();
+        savedDevices = data.dispositivos || [];
+        filtrarGuardados();
+    }
+
+    function obtenerFiltrosGuardados() {
+        return {
+            tipo: document.getElementById("filterTipo").value,
+            trabajador_id: document.getElementById("filterTrabajador").value,
+            salud: document.getElementById("filterSalud").value,
+            q: (document.getElementById("filterQuery").value || "").trim(),
+        };
+    }
+
+    function filtrarGuardados() {
+        const { tipo, trabajador_id, salud, q } = obtenerFiltrosGuardados();
+        const qLower = normalizarTextoBusqueda(q).trim();
+        const filtered = savedDevices.filter(d => {
+            if (tipo && tipo !== "TODOS" && d.device_type !== tipo) return false;
+            if (trabajador_id === "SIN_ASIGNAR" && d.trabajador_id) return false;
+            if (trabajador_id && trabajador_id !== "SIN_ASIGNAR" && String(d.trabajador_id) !== trabajador_id) return false;
+            if (salud && salud !== "TODOS" && d.last_health !== salud) return false;
+            if (qLower) {
+                const haystack = normalizarTextoBusqueda([
+                    d.ip_address, d.mac_address, d.hostname, d.vendor,
+                    d.device_type, d.trabajador_nombre, d.trabajador_dni,
+                    d.trabajador_cargo, d.observaciones
+                ].join(" "));
+                if (!haystack.includes(qLower)) return false;
+            }
+            return true;
+        });
+        renderGuardados(filtered);
+    }
+
+    function renderGuardados(list = savedDevices) {
+        const tbody = document.getElementById("savedTableBody");
+        document.getElementById("savedCountBadge").innerText = list.length;
+        if (!list.length) {
+            tbody.innerHTML = `<tr><td colspan="8" class="text-center text-muted py-4">No hay dispositivos guardados con los filtros actuales.</td></tr>`;
+            return;
+        }
+        tbody.innerHTML = list.map(d => {
+            const trabajadorHtml = d.trabajador_id
+                ? `<div class="fw-bold small">${escapeHtml(d.trabajador_nombre)}</div><div class="text-muted" style="font-size:0.75rem;">DNI: ${escapeHtml(d.trabajador_dni)} • ${escapeHtml(d.trabajador_cargo || "")}</div>`
+                : `<span class="text-muted small">Sin asignar</span>`;
+            return `
+                <tr>
+                    <td class="font-mono fw-bold text-primary">${escapeHtml(d.ip_address)}</td>
+                    <td class="font-mono small">${escapeHtml(d.mac_address || "Sin MAC")}</td>
+                    <td>
+                        <div class="fw-semibold">${escapeHtml(d.hostname || "Sin nombre")}</div>
+                        <div class="text-muted small">${escapeHtml(d.vendor || "Red Local")}</div>
+                    </td>
+                    <td>${badgeTipo(d.device_type)}</td>
+                    <td>${trabajadorHtml}</td>
+                    <td>${badgeSalud(d.last_health)}</td>
+                    <td class="small text-muted">${escapeHtml(d.observaciones || "-")}</td>
+                    <td class="text-end text-nowrap">
+                        <button type="button" class="btn btn-outline-primary btn-sm me-1" onclick="abrirModalEditarGuardado(${d.id})" title="Modificar">
+                            <i class="bi bi-pencil-square"></i>
+                        </button>
+                        <button type="button" class="btn btn-outline-danger btn-sm" onclick="eliminarDispositivo(${d.id}, '${escapeHtml(d.ip_address)}')" title="Eliminar">
+                            <i class="bi bi-trash-fill"></i>
+                        </button>
+                    </td>
+                </tr>
+            `;
+        }).join("");
+    }
+
+    function descargarReporte(formato) {
+        const f = obtenerFiltrosGuardados();
+        const params = new URLSearchParams();
+        if (f.tipo && f.tipo !== "TODOS") params.set("tipo", f.tipo);
+        if (f.trabajador_id) params.set("trabajador_id", f.trabajador_id);
+        if (f.salud && f.salud !== "TODOS") params.set("salud", f.salud);
+        if (f.q) params.set("q", f.q);
+        window.location.href = `/red/reporte/${formato}?${params.toString()}`;
+    }
+</script>
+{% endblock %}

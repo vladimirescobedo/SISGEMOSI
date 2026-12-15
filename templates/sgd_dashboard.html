@@ -316,13 +316,13 @@ if (contextoSgd && window.Chart) {
 const buscadorCortes = document.getElementById('buscarCorteSgd');
 const seccionesCortes = Array.from(document.querySelectorAll('.sgd-seccion-cortes'));
 function filtrarCortesSgd() {
-    const texto = buscadorCortes.value.trim().toLocaleLowerCase();
+    const texto = normalizarTextoBusqueda(buscadorCortes.value).trim();
     let totalVisibles = 0;
     seccionesCortes.forEach(seccion => {
         const filas = Array.from(seccion.querySelectorAll('tbody tr[data-tipo]'));
         let visibles = 0;
         filas.forEach(fila => {
-            const coincide = !texto || fila.dataset.busqueda.toLocaleLowerCase().includes(texto);
+            const coincide = !texto || normalizarTextoBusqueda(fila.dataset.busqueda).includes(texto);
             fila.classList.toggle('d-none', !coincide);
             if (coincide) visibles++;
         });
@@ -343,7 +343,7 @@ document.querySelectorAll('.ordenar-cortes').forEach(boton => {
     boton.addEventListener('click', () => {
         const tabla = boton.closest('table');
         const cuerpo = tabla.querySelector('tbody');
-        const indice = Number(boton.dataset.columna);
+        const indice = boton.closest('th').cellIndex;
         const ascendente = boton.dataset.orden !== 'asc';
         boton.dataset.orden = ascendente ? 'asc' : 'desc';
         tabla.querySelectorAll('.ordenar-cortes').forEach(otro => {

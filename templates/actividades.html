@@ -508,16 +508,16 @@
                         </div>
                         <div class="row g-3">
                             <div class="col-md-6">
+                                <label for="acciones_titular_nombres" class="form-label">Nombres *</label>
+                                <input name="titular_nombres" id="acciones_titular_nombres" class="form-control" maxlength="120">
+                            </div>
+                            <div class="col-md-6">
                                 <label for="acciones_titular_apellido_paterno" class="form-label">Apellido paterno *</label>
                                 <input name="titular_apellido_paterno" id="acciones_titular_apellido_paterno" class="form-control" maxlength="100">
                             </div>
                             <div class="col-md-6">
                                 <label for="acciones_titular_apellido_materno" class="form-label">Apellido materno *</label>
                                 <input name="titular_apellido_materno" id="acciones_titular_apellido_materno" class="form-control" maxlength="100">
-                            </div>
-                            <div class="col-md-6">
-                                <label for="acciones_titular_nombres" class="form-label">Nombres *</label>
-                                <input name="titular_nombres" id="acciones_titular_nombres" class="form-control" maxlength="120">
                             </div>
                             <div class="col-md-6">
                                 <label for="acciones_titular_cargo" class="form-label">Cargo / entidad</label>
@@ -647,6 +647,10 @@
                                 <label for="nueva_titular_dni" class="form-label">DNI / documento *</label>
                                 <input name="titular_dni" id="nueva_titular_dni" class="form-control" inputmode="numeric" pattern="[0-9]{1,30}" maxlength="30" disabled>
                             </div>
+                            <div class="col-md-6">
+                                <label for="nueva_titular_nombres" class="form-label">Nombres *</label>
+                                <input name="titular_nombres" id="nueva_titular_nombres" class="form-control" maxlength="120" disabled>
+                            </div>
                             <div class="col-md-4">
                                 <label for="nueva_titular_apellido_paterno" class="form-label">Apellido paterno *</label>
                                 <input name="titular_apellido_paterno" id="nueva_titular_apellido_paterno" class="form-control" maxlength="100" disabled>
@@ -654,10 +658,6 @@
                             <div class="col-md-4">
                                 <label for="nueva_titular_apellido_materno" class="form-label">Apellido materno *</label>
                                 <input name="titular_apellido_materno" id="nueva_titular_apellido_materno" class="form-control" maxlength="100" disabled>
-                            </div>
-                            <div class="col-md-6">
-                                <label for="nueva_titular_nombres" class="form-label">Nombres *</label>
-                                <input name="titular_nombres" id="nueva_titular_nombres" class="form-control" maxlength="120" disabled>
                             </div>
                             <div class="col-md-6">
                                 <label for="nueva_titular_cargo" class="form-label">Cargo / entidad</label>
@@ -1082,14 +1082,15 @@ function actualizarHoraFin(horaInicioVal) {
 }
 
 function filtrarTablaActividades() {
-    let txt = document.getElementById('buscadorActividades').value.toLowerCase().trim();
-    let catSel = document.getElementById('filtroCatActividad').value.toLowerCase().trim();
+    let txt = normalizarTextoBusqueda(document.getElementById('buscadorActividades').value).trim();
+    let catSel = normalizarTextoBusqueda(document.getElementById('filtroCatActividad').value).trim();
     let filas = document.querySelectorAll('#tbodyActividades tr');
 
     filas.forEach(f => {
         if (f.id === 'filaSinActividades') return;
-        let textoTotal = f.innerText.toLowerCase();
-        let catFila = f.children[1] ? f.children[1].innerText.toLowerCase().trim() : '';
+        let textoTotal = normalizarTextoBusqueda(f.innerText);
+        let celdas = f.querySelectorAll('td:not(.sisgemosi-rownum-cell)');
+        let catFila = celdas[1] ? normalizarTextoBusqueda(celdas[1].innerText).trim() : '';
 
         let okBusqueda = (txt === '') || textoTotal.includes(txt);
         let okCat = (catSel === '') || catFila.includes(catSel);

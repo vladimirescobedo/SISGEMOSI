@@ -1,0 +1,117 @@
+<!-- Modal Reporte de Bienes Asignados a un Trabajador (con Checklist de Columnas) -->
+<div class="modal fade" id="modalReporteBienesTrabajador" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+        <form id="formReporteBienesTrabajador" action="/trabajadores/reporte-bienes" method="POST" class="modal-content" data-no-confirm="1">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="formato" id="repBienesFormato" value="pdf">
+            <input type="hidden" name="firmantes_json" id="repBienesFirmantesJson" value="[]">
+            <input type="hidden" name="tipo_acta" id="repBienesTipoActa" value="entrega">
+            <div class="modal-header bg-primary text-white">
+                <h5 class="modal-title fw-bold">
+                    <i class="bi bi-person-lines-fill me-2"></i>Reporte de Bienes Asignados a un Trabajador
+                </h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div class="mb-3">
+                    <label class="form-label fw-bold">Seleccionar Trabajador *</label>
+                    <select name="trabajador_id" class="form-select" required>
+                        <option value="">-- Seleccionar Trabajador --</option>
+                        {% for tr in trabajadores %}
+                        <option value="{{ tr.id }}"
+                            data-nombre="{% if tr.nombre_completo %}{{ tr.nombre_completo }}{% else %}{{ tr.nombres }} {{ tr.apellido_paterno }} {{ tr.apellido_materno }}{% endif %}"
+                            data-dni="{{ tr.dni }}">
+                            {% if tr.nombre_completo %}{{ tr.nombre_completo }}{% else %}{{ tr.nombres }} {{ tr.apellido_paterno }} {{ tr.apellido_materno }}{% endif %}
+                            (DNI: {{ tr.dni }}{% if tr.cargo %} - {{ tr.cargo }}{% endif %})
+                        </option>
+                        {% endfor %}
+                    </select>
+                </div>
+
+                <div class="mb-3">
+                    <label class="form-label fw-bold" for="repBienesFechaEntrega">Filtrar por fecha de entrega (opcional)</label>
+                    <input type="date" name="fecha_entrega" id="repBienesFechaEntrega" class="form-control">
+                    <div class="form-text">Limita el reporte a los bienes que siguen asignados y fueron entregados ese día.</div>
+                </div>
+                <div class="form-text mb-3">La persona destinataria del acta se completa automáticamente con el trabajador seleccionado.</div>
+
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <label class="form-label fw-bold mb-0">Columnas a incluir en el reporte (Checklist):</label>
+                    <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none fw-semibold" onclick="toggleTodosCamposReporteBienes()">
+                        Marcar / Desmarcar todas
+                    </button>
+                </div>
+                <div class="row g-2 p-3 border rounded bg-body-tertiary">
+                    {% for key, label in [
+                        ('categoria', 'Categoría'),
+                        ('codigo_margesi', 'Código Margesí'),
+                        ('descripcion', 'Descripción / Bien'),
+                        ('marca', 'Marca'),
+                        ('modelo', 'Modelo'),
+                        ('serie', 'Serie / IMEI'),
+                        ('celular_institucional', 'Celular Institucional'),
+                        ('estado_conservacion', 'Estado Físico'),
+                        ('sede', 'Sede'),
+                        ('ubicacion_cad', 'Ubicación CAD (Piso / Ambiente)'),
+                        ('fecha_prestamo', 'Fecha de Entrega'),
+                        ('observaciones_entrega', 'Observaciones')
+                    ] %}
+                    <div class="col-md-4 col-6">
+                        <div class="form-check">
+                            <input class="form-check-input chk-campo-rep-bienes" type="checkbox" name="campos" value="{{ key }}" id="rep_campo_{{ key }}" checked>
+                            <label class="form-check-label small" for="rep_campo_{{ key }}">{{ label }}</label>
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                <button type="submit" class="btn btn-danger fw-bold" onclick="return prepararReporteBienes('pdf')">
+                    <i class="bi bi-file-earmark-pdf-fill me-1"></i> PDF
+                </button>
+                <button type="submit" class="btn btn-success fw-bold" onclick="return prepararReporteBienes('excel')">
+                    <i class="bi bi-file-earmark-excel-fill me-1"></i> Excel
+                </button>
+                <button type="submit" class="btn btn-warning text-dark fw-bold" onclick="return prepararReporteBienes('jpg')">
+                    <i class="bi bi-file-earmark-image-fill me-1"></i> JPG
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+<script>
+function toggleTodosCamposReporteBienes() {
+    const chks = Array.from(document.querySelectorAll('.chk-campo-rep-bienes'));
+    const allChecked = chks.every(c => c.checked);
+    chks.forEach(c => { c.checked = !allChecked; });
+}
+function prepararReporteBienes(formato) {
+    const form = document.getElementById('formReporteBienesTrabajador');
+    if (!form.reportValidity()) return false;
+    const chks = document.querySelectorAll('.chk-campo-rep-bienes:checked');
+    if (!chks.length) {
+        alert('Seleccione al menos una columna en el checklist.');
+        return false;
+    }
+    document.getElementById('repBienesFormato').value = formato;
+    if (typeof solicitarFirmantesParaExportar === 'function') {
+        const modalBienes = bootstrap.Modal.getInstance(document.getElementById('modalReporteBienesTrabajador'));
+        modalBienes?.hide();
+        const trabajadorSeleccionado = form.querySelector('[name="trabajador_id"]');
+        const opcionTrabajador = trabajadorSeleccionado.selectedOptions[0];
+        const destinatario = {
+            id: trabajadorSeleccionado.value,
+            nombre: opcionTrabajador.dataset.nombre || '',
+            dni: opcionTrabajador.dataset.dni || '',
+        };
+        solicitarFirmantesParaExportar((firmantes, tipoActa) => {
+            document.getElementById('repBienesFirmantesJson').value = JSON.stringify(firmantes);
+            document.getElementById('repBienesTipoActa').value = tipoActa || 'entrega';
+            form.submit();
+        }, destinatario);
+        return false;
+    }
+    return true;
+}
+</script>

@@ -243,7 +243,7 @@ def importar_trabajadores_excel(ruta_excel):
             celular_normalizado = normalizar_numero_celular(celular_institucional)
             trabajador_con_celular = cursor.execute("""
                 SELECT dni FROM trabajadores
-                WHERE celular_institucional_normalizado = ?
+                WHERE celular_institucional_normalizado = ? AND activo = 1
             """, (celular_normalizado,)).fetchone() if celular_normalizado else None
             
             if trabajador_con_celular:
@@ -288,7 +288,7 @@ def importar_trabajadores_excel(ruta_excel):
         celular_normalizado = normalizar_numero_celular(datos_nuevos["celular_institucional"])
         trabajador_con_celular = cursor.execute("""
             SELECT dni FROM trabajadores
-            WHERE celular_institucional_normalizado = ? AND dni != ?
+            WHERE celular_institucional_normalizado = ? AND dni != ? AND activo = 1
         """, (celular_normalizado, dni)).fetchone() if celular_normalizado else None
         
         if trabajador_con_celular:

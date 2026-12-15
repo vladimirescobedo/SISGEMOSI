@@ -1,0 +1,964 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h3 class="fw-bold mb-1">
+            <i class="bi bi-windows text-primary me-2"></i>Registro de Sistemas Operativos y Office
+        </h3>
+        <p class="text-muted mb-0">
+            Control de versiones de Windows (10 / 11 / otros), versión de Microsoft Office, licenciamiento y modalidad (en oficina o fuera de oficina).
+        </p>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        <button type="button" class="btn btn-success fw-bold" onclick="exportarExcelSO()">
+            <i class="bi bi-file-earmark-excel-fill me-1"></i> Exportar Excel
+        </button>
+        {% if puede_modificar %}
+        <button type="button" class="btn btn-dark fw-bold" onclick="abrirModalNuevoBackup()">
+            <i class="bi bi-hdd-rack-fill me-1"></i> Registrar Backup NAS
+        </button>
+        <button type="button" class="btn btn-primary fw-bold" onclick="abrirModalNuevoSO()">
+            <i class="bi bi-plus-circle-fill me-1"></i> Nuevo Registro SO
+        </button>
+        {% endif %}
+    </div>
+</div>
+
+<!-- Pestañas: Sistemas Operativos/Office vs Backups en NAS -->
+<ul class="nav nav-tabs mb-4" id="soTabs" role="tablist">
+    <li class="nav-item" role="presentation">
+        <button class="nav-link fw-bold {% if tab_activo != 'backups' %}active{% endif %}" id="tab-so-btn" data-bs-toggle="tab" data-bs-target="#tabSO" type="button" role="tab">
+            <i class="bi bi-windows me-1"></i> Sistemas Operativos y Office
+            <span class="badge bg-primary ms-1">{{ resumen.total }}</span>
+        </button>
+    </li>
+    <li class="nav-item" role="presentation">
+        <button class="nav-link fw-bold {% if tab_activo == 'backups' %}active{% endif %}" id="tab-backups-btn" data-bs-toggle="tab" data-bs-target="#tabBackups" type="button" role="tab">
+            <i class="bi bi-hdd-rack-fill me-1"></i> Backups en NAS (Oficina)
+            <span class="badge bg-dark ms-1">{{ resumen.total_backups }}</span>
+        </button>
+    </li>
+</ul>
+
+<div class="tab-content">
+<div class="tab-pane fade {% if tab_activo != 'backups' %}show active{% endif %}" id="tabSO" role="tabpanel">
+
+<!-- Tarjetas Resumen -->
+<div class="row g-3 mb-4">
+    <div class="col-6 col-md-3 col-xl">
+        <div class="card border-0 shadow-sm h-100 border-start border-4 border-primary">
+            <div class="card-body py-3">
+                <div class="small text-muted fw-bold">TOTAL EQUIPOS</div>
+                <div class="fs-3 fw-bold text-primary">{{ resumen.total }}</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3 col-xl">
+        <div class="card border-0 shadow-sm h-100 border-start border-4 border-info">
+            <div class="card-body py-3">
+                <div class="small text-muted fw-bold">WINDOWS 11</div>
+                <div class="fs-3 fw-bold text-info">{{ resumen.win11 }}</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3 col-xl">
+        <div class="card border-0 shadow-sm h-100 border-start border-4 border-secondary">
+            <div class="card-body py-3">
+                <div class="small text-muted fw-bold">WINDOWS 10</div>
+                <div class="fs-3 fw-bold text-secondary">{{ resumen.win10 }}</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3 col-xl">
+        <div class="card border-0 shadow-sm h-100 border-start border-4 border-dark">
+            <div class="card-body py-3">
+                <div class="small text-muted fw-bold">OTROS SO</div>
+                <div class="fs-3 fw-bold">{{ resumen.otros_so }}</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3 col-xl">
+        <div class="card border-0 shadow-sm h-100 border-start border-4 border-secondary">
+            <div class="card-body py-3">
+                <div class="small text-muted fw-bold">NO VERIFICADO</div>
+                <div class="fs-3 fw-bold text-secondary">{{ resumen.no_verificado }}</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3 col-xl">
+        <div class="card border-0 shadow-sm h-100 border-start border-4 border-success">
+            <div class="card-body py-3">
+                <div class="small text-muted fw-bold">EN OFICINA</div>
+                <div class="fs-3 fw-bold text-success">{{ resumen.en_oficina }}</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3 col-xl">
+        <div class="card border-0 shadow-sm h-100 border-start border-4 border-warning">
+            <div class="card-body py-3">
+                <div class="small text-muted fw-bold">FUERA / REMOTO</div>
+                <div class="fs-3 fw-bold text-warning">{{ resumen.fuera_oficina }}</div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Filtros -->
+<form method="GET" action="/sistemas-operativos" class="card border-0 shadow-sm mb-4 p-3">
+    <div class="row g-2 align-items-end">
+        <div class="col-md-3">
+            <label class="form-label small fw-bold mb-1">Buscar</label>
+            <input type="text" name="q" class="form-control form-control-sm" value="{{ q }}" placeholder="Responsable, DNI, serie, código, IP, host...">
+        </div>
+        <div class="col-md-2">
+            <label class="form-label small fw-bold mb-1">Sistema Operativo</label>
+            <select name="so" class="form-select form-select-sm">
+                <option value="TODOS" {% if f_so == 'TODOS' %}selected{% endif %}>Todos los SO</option>
+                {% for so in sistemas_operativos %}
+                <option value="{{ so }}" {% if f_so == so %}selected{% endif %}>{{ so }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-md-3">
+            <label class="form-label small fw-bold mb-1">Versión de Office</label>
+            <select name="office" class="form-select form-select-sm">
+                <option value="TODOS" {% if f_office == 'TODOS' %}selected{% endif %}>Todas las versiones</option>
+                {% for off in versiones_office %}
+                <option value="{{ off }}" {% if f_office == off %}selected{% endif %}>{{ off }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-md-2">
+            <label class="form-label small fw-bold mb-1">Modalidad</label>
+            <select name="modalidad" class="form-select form-select-sm">
+                <option value="TODOS" {% if f_modalidad == 'TODOS' %}selected{% endif %}>Todas</option>
+                {% for mod_t in modalidades_trabajo %}
+                <option value="{{ mod_t }}" {% if f_modalidad == mod_t %}selected{% endif %}>{{ mod_t }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-md-2 d-flex gap-2">
+            <button type="submit" class="btn btn-primary btn-sm fw-bold flex-grow-1">
+                <i class="bi bi-funnel-fill me-1"></i> Filtrar
+            </button>
+            <a href="/sistemas-operativos" class="btn btn-outline-secondary btn-sm" title="Limpiar filtros">
+                <i class="bi bi-x-lg"></i>
+            </a>
+        </div>
+    </div>
+</form>
+
+<!-- Tabla Principal -->
+<div class="card border-0 shadow-sm">
+    <div class="card-body">
+        <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0" data-export-title="REGISTRO DE SISTEMAS OPERATIVOS Y OFFICE">
+                <thead class="table-dark">
+                    <tr>
+                        <th>N°</th>
+                        <th>Responsable / Trabajador</th>
+                        <th>Modalidad y Ubicación</th>
+                        <th>Equipo</th>
+                        <th>Sistema Operativo</th>
+                        <th>Versión de Office</th>
+                        <th>Verificación</th>
+                        {% if puede_modificar or puede_eliminar %}
+                        <th class="text-center no-export">Acciones</th>
+                        {% endif %}
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in registros %}
+                    <tr>
+                        <td class="fw-bold text-muted">{{ loop.index }}</td>
+                        <td>
+                            <div class="fw-bold">{{ r.responsable_nombre }}</div>
+                            <div class="small text-muted">
+                                {% if r.responsable_dni %}DNI: {{ r.responsable_dni }}{% endif %}
+                                {% if r.responsable_cargo %} | {{ r.responsable_cargo }}{% endif %}
+                            </div>
+                        </td>
+                        <td>
+                            {% if r.modalidad_trabajo == 'EN OFICINA' %}
+                                <span class="badge bg-success mb-1">EN OFICINA</span>
+                            {% elif 'REMOTO' in r.modalidad_trabajo %}
+                                <span class="badge bg-warning text-dark mb-1">FUERA DE OFICINA / REMOTO</span>
+                            {% else %}
+                                <span class="badge bg-info text-dark mb-1">{{ r.modalidad_trabajo }}</span>
+                            {% endif %}
+                            <div class="small text-muted">{{ r.sede_ubicacion or '-' }}</div>
+                        </td>
+                        <td>
+                            <div class="fw-semibold">
+                                {{ r.tipo_equipo }}
+                                <span class="badge {% if r.origen_equipo == 'INSTITUCIONAL' %}bg-primary{% else %}bg-secondary{% endif %} ms-1">
+                                    {{ r.origen_equipo }}
+                                </span>
+                            </div>
+                            <div class="small text-muted">
+                                {% if r.codigo_patrimonial %}Cód: {{ r.codigo_patrimonial }} | {% endif %}
+                                {{ r.marca or '' }} {{ r.modelo or '' }}
+                                {% if r.numero_serie %}<br>Serie: {{ r.numero_serie }}{% endif %}
+                                {% if r.nombre_equipo %} | Host: {{ r.nombre_equipo }}{% endif %}
+                                {% if r.ip_address %}<br>IP: {{ r.ip_address }}{% endif %}
+                            </div>
+                        </td>
+                        <td>
+                            <span class="badge {% if '11' in r.sistema_operativo %}bg-info text-dark{% elif '10' in r.sistema_operativo %}bg-primary{% else %}bg-dark{% endif %} fs-6">
+                                {{ r.sistema_operativo }}
+                            </span>
+                            <div class="small mt-1">
+                                {{ r.edicion_so or '' }} {{ r.version_compilacion or '' }} ({{ r.arquitectura or '64 bits' }})
+                            </div>
+                            <div class="small text-muted">{{ r.estado_licencia_so or '' }}</div>
+                        </td>
+                        <td>
+                            <span class="badge bg-warning text-dark fw-bold">{{ r.version_office }}</span>
+                            <div class="small text-muted mt-1">{{ r.estado_licencia_office or '' }}</div>
+                        </td>
+                        <td>
+                            <div class="small fw-semibold">{{ r.fecha_verificacion or '-' }}</div>
+                            {% if r.observaciones %}
+                            <div class="small text-muted text-truncate" style="max-width: 170px;" title="{{ r.observaciones }}">{{ r.observaciones }}</div>
+                            {% endif %}
+                        </td>
+                        {% if puede_modificar or puede_eliminar %}
+                        <td class="text-center no-export">
+                            <div class="d-inline-flex gap-1">
+                                {% if puede_modificar %}
+                                <button type="button" class="btn btn-outline-primary btn-sm"
+                                        onclick='editarRegistroSO({{ r | tojson }})'
+                                        title="Editar">
+                                    <i class="bi bi-pencil-square"></i>
+                                </button>
+                                {% endif %}
+                                {% if puede_eliminar %}
+                                <form method="POST" action="/sistemas-operativos/eliminar/{{ r.id }}" class="d-inline" onsubmit="return confirm('¿Eliminar este registro?');">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit" class="btn btn-outline-danger btn-sm" title="Eliminar">
+                                        <i class="bi bi-trash-fill"></i>
+                                    </button>
+                                </form>
+                                {% endif %}
+                            </div>
+                        </td>
+                        {% endif %}
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="8" class="text-center py-4 text-muted">
+                            <i class="bi bi-inbox fs-2 d-block mb-2"></i>
+                            No hay registros de Sistemas Operativos con los filtros actuales.
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+</div><!-- fin tabSO -->
+
+<!-- PESTAÑA 2: BACKUPS DE MÁQUINAS EN NAS -->
+<div class="tab-pane fade {% if tab_activo == 'backups' %}show active{% endif %}" id="tabBackups" role="tabpanel">
+    <!-- Configuración de Tarea Mensual en Tareas TI + Recordatorio 2 días -->
+    <div class="card border-0 shadow-sm mb-4">
+        <div class="card-header bg-dark text-white fw-bold d-flex justify-content-between align-items-center">
+            <span><i class="bi bi-calendar2-check-fill me-2 text-warning"></i>Programación Mensual Automática en Tareas TI (NAS de Oficina)</span>
+            <a href="/actividades" class="btn btn-outline-warning btn-sm fw-bold">
+                <i class="bi bi-box-arrow-up-right me-1"></i> Ir a Tareas TI
+            </a>
+        </div>
+        <form method="POST" action="/sistemas-operativos/backups/config" class="card-body">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="row g-3 align-items-end">
+                <div class="col-md-3">
+                    <label class="form-label small fw-bold mb-1">Nombre del NAS</label>
+                    <input type="text" name="nas_nombre" class="form-control form-control-sm" value="{{ config_backup.nas_nombre }}" required>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label small fw-bold mb-1">Ruta / IP del NAS</label>
+                    <input type="text" name="nas_ruta" class="form-control form-control-sm" value="{{ config_backup.nas_ruta }}" required>
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label small fw-bold mb-1">Día del mes (1-28)</label>
+                    <input type="number" name="dia_del_mes" min="1" max="28" class="form-control form-control-sm" value="{{ config_backup.dia_del_mes }}" required>
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label small fw-bold mb-1">Recordatorio (días antes)</label>
+                    <input type="number" name="dias_recordatorio" min="1" max="15" class="form-control form-control-sm" value="{{ config_backup.dias_recordatorio }}" required>
+                </div>
+                <div class="col-md-2">
+                    <label class="form-label small fw-bold mb-1">Hora</label>
+                    <input type="time" name="hora_programada" class="form-control form-control-sm" value="{{ config_backup.hora_programada }}" required>
+                </div>
+                <div class="col-md-8">
+                    <div class="form-check form-switch">
+                        <input class="form-check-input" type="checkbox" name="activo" value="1" id="chkBackupMensualActivo" {% if config_backup.activo %}checked{% endif %}>
+                        <label class="form-check-label small fw-semibold" for="chkBackupMensualActivo">
+                            Crear automáticamente cada mes la tarea en <strong>Tareas TI</strong> y activar alerta de recordatorio <strong>{{ config_backup.dias_recordatorio }} día(s) antes</strong>.
+                        </label>
+                    </div>
+                </div>
+                <div class="col-md-4 text-end">
+                    {% if puede_modificar %}
+                    <button type="submit" class="btn btn-primary btn-sm fw-bold">
+                        <i class="bi bi-save-fill me-1"></i> Guardar y Sincronizar con Tareas TI
+                    </button>
+                    {% endif %}
+                </div>
+            </div>
+        </form>
+    </div>
+
+    <!-- Tabla de Backups en NAS -->
+    <div class="card border-0 shadow-sm">
+        <div class="card-header bg-white d-flex justify-content-between align-items-center">
+            <span class="fw-bold"><i class="bi bi-hdd-network-fill me-2 text-primary"></i>Historial de Backups Realizados en NAS</span>
+            {% if puede_modificar %}
+            <button type="button" class="btn btn-dark btn-sm fw-bold" onclick="abrirModalNuevoBackup()">
+                <i class="bi bi-plus-circle-fill me-1"></i> Registrar Backup en NAS
+            </button>
+            {% endif %}
+        </div>
+        <div class="card-body">
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0" data-export-title="REGISTRO DE BACKUPS EN NAS DE OFICINA">
+                    <thead class="table-dark">
+                        <tr>
+                            <th>N°</th>
+                            <th>Máquina / Responsable</th>
+                            <th>Ruta / Carpeta NAS</th>
+                            <th>Tipo y Tamaño</th>
+                            <th>Fecha Backup</th>
+                            <th>Próximo Backup</th>
+                            <th>Estado</th>
+                            {% if puede_modificar or puede_eliminar %}
+                            <th class="text-center no-export">Acciones</th>
+                            {% endif %}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for b in backups_nas %}
+                        <tr>
+                            <td class="fw-bold text-muted">{{ loop.index }}</td>
+                            <td>
+                                <div class="fw-bold">{{ b.equipo_nombre }}</div>
+                                <div class="small text-muted">
+                                    {% if b.codigo_patrimonial %}Cód: {{ b.codigo_patrimonial }} | {% endif %}
+                                    {{ b.responsable_nombre or '-' }}
+                                </div>
+                            </td>
+                            <td>
+                                <div class="small fw-semibold">{{ b.ruta_nas }}</div>
+                                <div class="small text-muted">{{ b.carpeta_destino or '-' }}</div>
+                            </td>
+                            <td>
+                                <span class="badge bg-secondary">{{ b.tipo_backup }}</span>
+                                <div class="small text-muted mt-1">{{ '%.2f GB'|format(b.tamano_gb) if b.tamano_gb is not none else '-' }}</div>
+                            </td>
+                            <td class="small fw-semibold">{{ b.fecha_backup }}</td>
+                            <td class="small">{{ b.proximo_backup or '-' }}</td>
+                            <td>
+                                {% if b.estado_backup == 'EXITOSO' %}
+                                    <span class="badge bg-success">EXITOSO</span>
+                                {% elif b.estado_backup == 'FALLIDO' %}
+                                    <span class="badge bg-danger">FALLIDO</span>
+                                {% else %}
+                                    <span class="badge bg-warning text-dark">{{ b.estado_backup }}</span>
+                                {% endif %}
+                                {% if b.verificado_por %}
+                                <div class="small text-muted mt-1">{{ b.verificado_por }}</div>
+                                {% endif %}
+                            </td>
+                            {% if puede_modificar or puede_eliminar %}
+                            <td class="text-center no-export">
+                                <div class="d-inline-flex gap-1">
+                                    {% if puede_modificar %}
+                                    <button type="button" class="btn btn-outline-primary btn-sm"
+                                            onclick='editarBackupNAS({{ b | tojson }})' title="Editar">
+                                        <i class="bi bi-pencil-square"></i>
+                                    </button>
+                                    {% endif %}
+                                    {% if puede_eliminar %}
+                                    <form method="POST" action="/sistemas-operativos/backups/eliminar/{{ b.id }}" class="d-inline" onsubmit="return confirm('¿Eliminar este registro de backup?');">
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                        <button type="submit" class="btn btn-outline-danger btn-sm" title="Eliminar">
+                                            <i class="bi bi-trash-fill"></i>
+                                        </button>
+                                    </form>
+                                    {% endif %}
+                                </div>
+                            </td>
+                            {% endif %}
+                        </tr>
+                        {% else %}
+                        <tr>
+                            <td colspan="8" class="text-center py-4 text-muted">
+                                <i class="bi bi-hdd fs-2 d-block mb-2"></i>
+                                Aún no hay backups registrados en el NAS.
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div><!-- fin tabBackups -->
+</div><!-- fin tab-content -->
+
+<!-- Modal Registro / Edición SO y Office -->
+{% if puede_modificar %}
+<div class="modal fade" id="modalRegistroSO" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-centered">
+        <form method="POST" action="/sistemas-operativos/guardar" class="modal-content" data-no-confirm="1">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="id" id="soId" value="">
+            <div class="modal-header bg-primary text-white">
+                <h5 class="modal-title fw-bold" id="modalRegistroSOTitulo">
+                    <i class="bi bi-windows me-2"></i>Registrar Sistema Operativo y Office
+                </h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div class="row g-3">
+                    <!-- Sección 1: Responsable y Modalidad -->
+                    <div class="col-12">
+                        <h6 class="fw-bold text-primary border-bottom pb-1 mb-2">
+                            <i class="bi bi-person-badge me-1"></i>1. Responsable y Modalidad de Trabajo
+                        </h6>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small fw-bold">Trabajador del Padrón (opcional)</label>
+                        <select name="trabajador_id" id="soTrabajadorId" class="form-select form-select-sm" onchange="autocompletarTrabajadorSO()">
+                            <option value="">-- Ingreso manual / Externo --</option>
+                            {% for tr in trabajadores %}
+                            <option value="{{ tr.id }}" data-nombre="{{ tr.nombre_completo }}" data-dni="{{ tr.dni or '' }}" data-cargo="{{ tr.cargo or '' }}">
+                                {{ tr.nombre_completo }} ({{ tr.dni }})
+                            </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small fw-bold">Nombres y Apellidos *</label>
+                        <input type="text" name="responsable_nombre" id="soRespNombre" class="form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small fw-bold">DNI</label>
+                        <input type="text" name="responsable_dni" id="soRespDni" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small fw-bold">Cargo / Área</label>
+                        <input type="text" name="responsable_cargo" id="soRespCargo" class="form-control form-control-sm">
+                    </div>
+
+                    <div class="col-md-4">
+                        <label class="form-label small fw-bold">Modalidad de Trabajo *</label>
+                        <select name="modalidad_trabajo" id="soModalidad" class="form-select form-select-sm" required>
+                            {% for mod_t in modalidades_trabajo %}
+                            <option value="{{ mod_t }}">{{ mod_t }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-8">
+                        <label class="form-label small fw-bold">Sede / Lugar de Trabajo (Oficina, Remoto, Provincia, etc.)</label>
+                        <input type="text" name="sede_ubicacion" id="soSedeUbicacion" class="form-control form-control-sm" placeholder="Ej: Sede Central Abancay - UTI / Trabajo Remoto - Andahuaylas">
+                    </div>
+
+                    <!-- Sección 2: Datos del Equipo -->
+                    <div class="col-12 mt-3">
+                        <h6 class="fw-bold text-primary border-bottom pb-1 mb-2">
+                            <i class="bi bi-pc-display me-1"></i>2. Datos del Equipo (Institucional o Personal/Remoto)
+                        </h6>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small fw-bold">Vincular Equipo Institucional (opcional)</label>
+                        <div class="input-group input-group-sm">
+                            <input type="search" id="soEquipoBuscar" class="form-control"
+                                   placeholder="Buscar por código patrimonial..."
+                                   aria-label="Buscar equipo por código patrimonial"
+                                   aria-describedby="soEquipoBuscarEstado"
+                                   autocomplete="off" oninput="buscarEquipoPorCodigoSO()">
+                            <button type="button" class="btn btn-outline-secondary" onclick="limpiarVinculoEquipoSO()"
+                                    aria-label="Quitar equipo institucional vinculado" title="Quitar vínculo">
+                                <i class="bi bi-x-lg"></i>
+                            </button>
+                        </div>
+                        <small id="soEquipoBuscarEstado" class="form-text text-muted" aria-live="polite">
+                            Escribe el código y selecciona un resultado para vincular el equipo.
+                        </small>
+                        <div id="soEquipoResultados" class="list-group mt-1" role="list"
+                             style="max-height: 220px; overflow-y: auto;" hidden></div>
+                        <select name="equipo_id" id="soEquipoId" hidden>
+                            <option value="">-- Equipo manual / Personal / Fuera de inventario --</option>
+                            {% for eq in equipos_ti %}
+                            <option value="{{ eq.id }}"
+                                    data-codigo="{{ eq.codigo_patrimonial }}"
+                                    data-tipo="{{ eq.tipo_equipo }}"
+                                    data-marca="{{ eq.marca }}"
+                                    data-modelo="{{ eq.modelo }}"
+                                    data-serie="{{ eq.numero_serie }}"
+                                    data-sede="{{ eq.sede }}">
+                                {{ eq.codigo_patrimonial or 'S/C' }} - {{ eq.tipo_equipo }} {{ eq.marca }} {{ eq.modelo }} ({{ eq.numero_serie or 'S/N' }})
+                            </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small fw-bold">Origen Equipo</label>
+                        <select name="origen_equipo" id="soOrigenEquipo" class="form-select form-select-sm">
+                            <option value="INSTITUCIONAL">INSTITUCIONAL</option>
+                            <option value="PERSONAL / EXTERNO">PERSONAL / EXTERNO</option>
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small fw-bold">Tipo de Equipo</label>
+                        <select name="tipo_equipo" id="soTipoEquipo" class="form-select form-select-sm">
+                            {% for te in tipos_equipo_so %}
+                            <option value="{{ te }}">{{ te }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small fw-bold">Cód. Patrimonial</label>
+                        <input type="text" name="codigo_patrimonial" id="soCodPatrimonial" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small fw-bold">Nombre Equipo (Host)</label>
+                        <input type="text" name="nombre_equipo" id="soNombreEquipo" class="form-control form-control-sm" placeholder="DESKTOP-...">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small fw-bold">Marca</label>
+                        <input type="text" name="marca" id="soMarca" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small fw-bold">Modelo</label>
+                        <input type="text" name="modelo" id="soModelo" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small fw-bold">Número de Serie</label>
+                        <input type="text" name="numero_serie" id="soSerie" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small fw-bold">IP de la máquina</label>
+                        <input type="text" name="ip_address" id="soIpAddress" class="form-control form-control-sm" maxlength="45" placeholder="Ej: 192.168.1.25">
+                    </div>
+
+                    <!-- Sección 3: Sistema Operativo y Office -->
+                    <div class="col-12 mt-3">
+                        <h6 class="fw-bold text-primary border-bottom pb-1 mb-2">
+                            <i class="bi bi-microsoft me-1"></i>3. Sistema Operativo y Versión de Office
+                        </h6>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small fw-bold">Sistema Operativo *</label>
+                        <select name="sistema_operativo" id="soSistemaOperativo" class="form-select form-select-sm" required>
+                            {% for so in sistemas_operativos %}
+                            <option value="{{ so }}">{{ so }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small fw-bold">Edición SO</label>
+                        <select name="edicion_so" id="soEdicion" class="form-select form-select-sm">
+                            <option value="">--</option>
+                            {% for ed in ediciones_so %}
+                            <option value="{{ ed }}">{{ ed }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small fw-bold">Versión / Build</label>
+                        <input type="text" name="version_compilacion" id="soVersionComp" class="form-control form-control-sm" placeholder="Ej: 24H2 / 22H2">
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small fw-bold">Arquitectura</label>
+                        <select name="arquitectura" id="soArquitectura" class="form-select form-select-sm">
+                            <option value="64 bits">64 bits</option>
+                            <option value="32 bits">32 bits</option>
+                            <option value="ARM64">ARM64</option>
+                        </select>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small fw-bold">Licencia / Activación SO</label>
+                        <select name="estado_licencia_so" id="soLicenciaSO" class="form-select form-select-sm">
+                            {% for est in estados_licencia %}
+                            <option value="{{ est }}">{{ est }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+
+                    <div class="col-md-4">
+                        <label class="form-label small fw-bold">Versión de Office *</label>
+                        <select name="version_office" id="soVersionOffice" class="form-select form-select-sm" required>
+                            {% for off in versiones_office %}
+                            <option value="{{ off }}">{{ off }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small fw-bold">Licencia / Activación Office</label>
+                        <select name="estado_licencia_office" id="soLicenciaOffice" class="form-select form-select-sm">
+                            {% for est in estados_licencia %}
+                            <option value="{{ est }}">{{ est }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small fw-bold">Fecha de Verificación</label>
+                        <input type="date" name="fecha_verificacion" id="soFechaVerif" class="form-control form-control-sm" value="{{ hoy_iso }}">
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label small fw-bold">Observaciones</label>
+                        <textarea name="observaciones" id="soObservaciones" class="form-control form-control-sm" rows="2" placeholder="Detalles adicionales, actualizaciones pendientes, cuenta asociada, etc."></textarea>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                <button type="submit" class="btn btn-primary fw-bold">
+                    <i class="bi bi-save-fill me-1"></i> Guardar Registro
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endif %}
+
+<!-- Modal Registro / Edición Backup en NAS -->
+{% if puede_modificar %}
+<div class="modal fade" id="modalBackupNAS" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+        <form method="POST" action="/sistemas-operativos/backups/guardar" class="modal-content" data-no-confirm="1">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="id" id="bakId" value="">
+            <div class="modal-header bg-dark text-white">
+                <h5 class="modal-title fw-bold" id="modalBackupNASTitulo">
+                    <i class="bi bi-hdd-rack-fill me-2 text-warning"></i>Registrar Backup de Máquina en NAS
+                </h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div class="row g-3">
+                    <div class="col-md-12">
+                        <label class="form-label small fw-bold">Seleccionar Máquina Registrada (opcional)</label>
+                        <select name="so_registro_id" id="bakSoId" class="form-select form-select-sm" onchange="autocompletarMaquinaBackup()">
+                            <option value="">-- Ingreso manual --</option>
+                            {% for mq in maquinas_oficina %}
+                            <option value="{{ mq.id }}"
+                                    data-equipo="{{ mq.nombre_equipo or (mq.tipo_equipo ~ ' ' ~ (mq.marca or '') ~ ' ' ~ (mq.modelo or '')) }}"
+                                    data-codigo="{{ mq.codigo_patrimonial or '' }}"
+                                    data-resp="{{ mq.responsable_nombre or '' }}">
+                                [{{ mq.modalidad_trabajo }}] {{ mq.responsable_nombre }} - {{ mq.nombre_equipo or mq.tipo_equipo }} ({{ mq.codigo_patrimonial or 'S/C' }})
+                            </option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-5">
+                        <label class="form-label small fw-bold">Nombre / Identificador de Máquina *</label>
+                        <input type="text" name="equipo_nombre" id="bakEquipoNombre" class="form-control form-control-sm" required placeholder="Ej: PC-CONTABILIDAD-01">
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small fw-bold">Cód. Patrimonial</label>
+                        <input type="text" name="codigo_patrimonial" id="bakCodPatrimonial" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small fw-bold">Responsable</label>
+                        <input type="text" name="responsable_nombre" id="bakResponsable" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label small fw-bold">Ruta del NAS</label>
+                        <input type="text" name="ruta_nas" id="bakRutaNas" class="form-control form-control-sm" value="{{ config_backup.nas_ruta }}">
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label small fw-bold">Carpeta Destino en NAS</label>
+                        <input type="text" name="carpeta_destino" id="bakCarpeta" class="form-control form-control-sm" placeholder="Ej: /2026-11/PC-CONTABILIDAD">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small fw-bold">Tipo de Backup</label>
+                        <select name="tipo_backup" id="bakTipo" class="form-select form-select-sm">
+                            {% for tb in tipos_backup %}
+                            <option value="{{ tb }}">{{ tb }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label small fw-bold">Tamaño (GB)</label>
+                        <input type="number" step="0.01" min="0" name="tamano_gb" id="bakTamano" class="form-control form-control-sm" placeholder="Ej: 45.5">
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small fw-bold">Fecha de Backup *</label>
+                        <input type="date" name="fecha_backup" id="bakFecha" class="form-control form-control-sm" value="{{ hoy_iso }}" required>
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label small fw-bold">Próximo Backup</label>
+                        <input type="date" name="proximo_backup" id="bakProximo" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label small fw-bold">Estado</label>
+                        <select name="estado_backup" id="bakEstado" class="form-select form-select-sm">
+                            {% for eb in estados_backup %}
+                            <option value="{{ eb }}">{{ eb }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-8">
+                        <label class="form-label small fw-bold">Verificado por</label>
+                        <input type="text" name="verificado_por" id="bakVerificado" class="form-control form-control-sm" value="{{ session.get('nombre') or '' }}">
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label small fw-bold">Observaciones</label>
+                        <textarea name="observaciones" id="bakObservaciones" class="form-control form-control-sm" rows="2"></textarea>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                <button type="submit" class="btn btn-dark fw-bold">
+                    <i class="bi bi-save-fill me-1"></i> Guardar Backup
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endif %}
+
+{% endblock %}
+
+{% block extra_js %}
+<script>
+function autocompletarTrabajadorSO() {
+    const sel = document.getElementById('soTrabajadorId');
+    const opt = sel.options[sel.selectedIndex];
+    if (opt && opt.value) {
+        document.getElementById('soRespNombre').value = opt.dataset.nombre || '';
+        document.getElementById('soRespDni').value = opt.dataset.dni || '';
+        document.getElementById('soRespCargo').value = opt.dataset.cargo || '';
+    }
+}
+
+function autocompletarEquipoSO() {
+    const sel = document.getElementById('soEquipoId');
+    const opt = sel.options[sel.selectedIndex];
+    if (opt && opt.value) {
+        document.getElementById('soOrigenEquipo').value = 'INSTITUCIONAL';
+        document.getElementById('soCodPatrimonial').value = opt.dataset.codigo || '';
+        document.getElementById('soMarca').value = opt.dataset.marca || '';
+        document.getElementById('soModelo').value = opt.dataset.modelo || '';
+        document.getElementById('soSerie').value = opt.dataset.serie || '';
+        if (opt.dataset.sede && !document.getElementById('soSedeUbicacion').value) {
+            document.getElementById('soSedeUbicacion').value = opt.dataset.sede;
+        }
+        const tipoRaw = (opt.dataset.tipo || '').toUpperCase();
+        if (tipoRaw.includes('LAPTOP')) document.getElementById('soTipoEquipo').value = 'LAPTOP';
+        else if (tipoRaw.includes('ALL')) document.getElementById('soTipoEquipo').value = 'ALL-IN-ONE';
+        else if (tipoRaw.includes('CPU') || tipoRaw.includes('PC') || tipoRaw.includes('COMPUT')) document.getElementById('soTipoEquipo').value = 'PC ESCRITORIO';
+    }
+}
+
+function normalizarCodigoPatrimonialSO(codigo) {
+    return String(codigo || '').trim().toLocaleUpperCase().replace(/[\s-]/g, '');
+}
+
+function buscarEquipoPorCodigoSO() {
+    const buscador = document.getElementById('soEquipoBuscar');
+    const sel = document.getElementById('soEquipoId');
+    const estado = document.getElementById('soEquipoBuscarEstado');
+    const resultados = document.getElementById('soEquipoResultados');
+    const consulta = normalizarCodigoPatrimonialSO(buscador.value);
+    resultados.replaceChildren();
+
+    if (!consulta) {
+        resultados.hidden = true;
+        mostrarEquipoVinculadoSO();
+        return;
+    }
+
+    const coincidencias = Array.from(sel.options).slice(1).filter(opt => {
+        const codigo = normalizarCodigoPatrimonialSO(opt.dataset.codigo);
+        return codigo && codigo.includes(consulta);
+    });
+
+    if (!coincidencias.length) {
+        resultados.hidden = true;
+        estado.textContent = 'No se encontraron equipos con ese código.';
+        if (sel.value) estado.textContent += ' El vínculo actual se mantiene hasta que elijas otro o lo quites.';
+        return;
+    }
+
+    coincidencias.slice(0, 30).forEach(opt => {
+        const resultado = document.createElement('button');
+        resultado.type = 'button';
+        resultado.className = 'list-group-item list-group-item-action py-2 text-start small';
+        resultado.setAttribute('role', 'listitem');
+        resultado.textContent = opt.textContent.trim().replace(/\s+/g, ' ');
+        resultado.addEventListener('click', () => seleccionarEquipoSO(opt.value));
+        resultados.appendChild(resultado);
+    });
+    resultados.hidden = false;
+    estado.textContent = coincidencias.length > 30
+        ? `${coincidencias.length} equipos encontrados; se muestran los primeros 30. Selecciona uno para vincularlo.`
+        : `${coincidencias.length} equipo(s) encontrado(s). Selecciona uno para vincularlo.`;
+    if (sel.value) estado.textContent += ' El vínculo actual se mantiene hasta que elijas otro o lo quites.';
+}
+
+function mostrarEquipoVinculadoSO() {
+    const sel = document.getElementById('soEquipoId');
+    const opt = sel.options[sel.selectedIndex];
+    const estado = document.getElementById('soEquipoBuscarEstado');
+    if (opt && opt.value) {
+        document.getElementById('soEquipoBuscar').value = opt.dataset.codigo || '';
+        estado.textContent = `Equipo vinculado: ${opt.textContent.trim().replace(/\s+/g, ' ')}`;
+    } else {
+        document.getElementById('soEquipoBuscar').value = '';
+        estado.textContent = 'Escribe el código y selecciona un resultado para vincular el equipo.';
+    }
+}
+
+function seleccionarEquipoSO(equipoId) {
+    const sel = document.getElementById('soEquipoId');
+    const opt = Array.from(sel.options).find(option => option.value === equipoId);
+    if (!opt) return;
+    sel.value = opt.value;
+    autocompletarEquipoSO();
+    document.getElementById('soEquipoResultados').replaceChildren();
+    document.getElementById('soEquipoResultados').hidden = true;
+    mostrarEquipoVinculadoSO();
+}
+
+function limpiarVinculoEquipoSO() {
+    document.getElementById('soEquipoId').value = '';
+    document.getElementById('soEquipoBuscar').value = '';
+    document.getElementById('soEquipoResultados').replaceChildren();
+    document.getElementById('soEquipoResultados').hidden = true;
+    document.getElementById('soEquipoBuscarEstado').textContent =
+        'Sin equipo institucional vinculado. Puedes completar los datos manualmente.';
+}
+
+function limpiarBusquedaEquipoSO() {
+    document.getElementById('soEquipoBuscar').value = '';
+    document.getElementById('soEquipoResultados').replaceChildren();
+    document.getElementById('soEquipoResultados').hidden = true;
+    mostrarEquipoVinculadoSO();
+}
+
+function abrirModalNuevoSO() {
+    document.getElementById('modalRegistroSOTitulo').innerHTML = '<i class="bi bi-windows me-2"></i>Registrar Sistema Operativo y Office';
+    document.getElementById('soId').value = '';
+    document.getElementById('soTrabajadorId').value = '';
+    document.getElementById('soRespNombre').value = '';
+    document.getElementById('soRespDni').value = '';
+    document.getElementById('soRespCargo').value = '';
+    document.getElementById('soModalidad').value = 'EN OFICINA';
+    document.getElementById('soSedeUbicacion').value = '';
+    limpiarBusquedaEquipoSO();
+    document.getElementById('soEquipoId').value = '';
+    mostrarEquipoVinculadoSO();
+    document.getElementById('soOrigenEquipo').value = 'INSTITUCIONAL';
+    document.getElementById('soTipoEquipo').value = 'LAPTOP';
+    document.getElementById('soCodPatrimonial').value = '';
+    document.getElementById('soNombreEquipo').value = '';
+    document.getElementById('soIpAddress').value = '';
+    document.getElementById('soMarca').value = '';
+    document.getElementById('soModelo').value = '';
+    document.getElementById('soSerie').value = '';
+    document.getElementById('soSistemaOperativo').value = 'Windows 11';
+    document.getElementById('soEdicion').value = 'Pro';
+    document.getElementById('soVersionComp').value = '';
+    document.getElementById('soArquitectura').value = '64 bits';
+    document.getElementById('soLicenciaSO').value = 'ACTIVADO / LICENCIADO';
+    document.getElementById('soVersionOffice').value = 'Microsoft 365';
+    document.getElementById('soLicenciaOffice').value = 'ACTIVADO / LICENCIADO';
+    document.getElementById('soFechaVerif').value = '{{ hoy_iso }}';
+    document.getElementById('soObservaciones').value = '';
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalRegistroSO')).show();
+}
+
+function editarRegistroSO(r) {
+    document.getElementById('modalRegistroSOTitulo').innerHTML = '<i class="bi bi-pencil-square me-2"></i>Editar Registro de Sistema Operativo y Office';
+    document.getElementById('soId').value = r.id || '';
+    document.getElementById('soTrabajadorId').value = r.trabajador_id || '';
+    document.getElementById('soRespNombre').value = r.responsable_nombre || '';
+    document.getElementById('soRespDni').value = r.responsable_dni || '';
+    document.getElementById('soRespCargo').value = r.responsable_cargo || '';
+    document.getElementById('soModalidad').value = r.modalidad_trabajo || 'EN OFICINA';
+    document.getElementById('soSedeUbicacion').value = r.sede_ubicacion || '';
+    limpiarBusquedaEquipoSO();
+    document.getElementById('soEquipoId').value = r.equipo_id || '';
+    mostrarEquipoVinculadoSO();
+    document.getElementById('soOrigenEquipo').value = r.origen_equipo || 'INSTITUCIONAL';
+    document.getElementById('soTipoEquipo').value = r.tipo_equipo || 'LAPTOP';
+    document.getElementById('soCodPatrimonial').value = r.codigo_patrimonial || '';
+    document.getElementById('soNombreEquipo').value = r.nombre_equipo || '';
+    document.getElementById('soIpAddress').value = r.ip_address || '';
+    document.getElementById('soMarca').value = r.marca || '';
+    document.getElementById('soModelo').value = r.modelo || '';
+    document.getElementById('soSerie').value = r.numero_serie || '';
+    document.getElementById('soSistemaOperativo').value = r.sistema_operativo || 'Windows 11';
+    document.getElementById('soEdicion').value = r.edicion_so || '';
+    document.getElementById('soVersionComp').value = r.version_compilacion || '';
+    document.getElementById('soArquitectura').value = r.arquitectura || '64 bits';
+    document.getElementById('soLicenciaSO').value = r.estado_licencia_so || 'ACTIVADO / LICENCIADO';
+    document.getElementById('soVersionOffice').value = r.version_office || 'Microsoft 365';
+    document.getElementById('soLicenciaOffice').value = r.estado_licencia_office || 'ACTIVADO / LICENCIADO';
+    document.getElementById('soFechaVerif').value = r.fecha_verificacion || '{{ hoy_iso }}';
+    document.getElementById('soObservaciones').value = r.observaciones || '';
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalRegistroSO')).show();
+}
+
+function exportarExcelSO() {
+    const params = new URLSearchParams(window.location.search);
+    window.location.href = `/sistemas-operativos/excel?${params.toString()}`;
+}
+
+function autocompletarMaquinaBackup() {
+    const sel = document.getElementById('bakSoId');
+    const opt = sel.options[sel.selectedIndex];
+    if (opt && opt.value) {
+        document.getElementById('bakEquipoNombre').value = (opt.dataset.equipo || '').trim();
+        document.getElementById('bakCodPatrimonial').value = opt.dataset.codigo || '';
+        document.getElementById('bakResponsable').value = opt.dataset.resp || '';
+    }
+}
+
+function abrirModalNuevoBackup() {
+    document.getElementById('modalBackupNASTitulo').innerHTML = '<i class="bi bi-hdd-rack-fill me-2 text-warning"></i>Registrar Backup de Máquina en NAS';
+    document.getElementById('bakId').value = '';
+    document.getElementById('bakSoId').value = '';
+    document.getElementById('bakEquipoNombre').value = '';
+    document.getElementById('bakCodPatrimonial').value = '';
+    document.getElementById('bakResponsable').value = '';
+    document.getElementById('bakRutaNas').value = {{ config_backup.nas_ruta | tojson }};
+    document.getElementById('bakCarpeta').value = '';
+    document.getElementById('bakTipo').value = 'COMPLETO';
+    document.getElementById('bakTamano').value = '';
+    document.getElementById('bakFecha').value = '{{ hoy_iso }}';
+    document.getElementById('bakProximo').value = '';
+    document.getElementById('bakEstado').value = 'EXITOSO';
+    document.getElementById('bakVerificado').value = {{ (session.get('nombre') or '') | tojson }};
+    document.getElementById('bakObservaciones').value = '';
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalBackupNAS')).show();
+}
+
+function editarBackupNAS(b) {
+    document.getElementById('modalBackupNASTitulo').innerHTML = '<i class="bi bi-pencil-square me-2 text-warning"></i>Editar Backup en NAS';
+    document.getElementById('bakId').value = b.id || '';
+    document.getElementById('bakSoId').value = b.so_registro_id || '';
+    document.getElementById('bakEquipoNombre').value = b.equipo_nombre || '';
+    document.getElementById('bakCodPatrimonial').value = b.codigo_patrimonial || '';
+    document.getElementById('bakResponsable').value = b.responsable_nombre || '';
+    document.getElementById('bakRutaNas').value = b.ruta_nas || '';
+    document.getElementById('bakCarpeta').value = b.carpeta_destino || '';
+    document.getElementById('bakTipo').value = b.tipo_backup || 'COMPLETO';
+    document.getElementById('bakTamano').value = b.tamano_gb !== null && b.tamano_gb !== undefined ? b.tamano_gb : '';
+    document.getElementById('bakFecha').value = b.fecha_backup || '{{ hoy_iso }}';
+    document.getElementById('bakProximo').value = b.proximo_backup || '';
+    document.getElementById('bakEstado').value = b.estado_backup || 'EXITOSO';
+    document.getElementById('bakVerificado').value = b.verificado_por || '';
+    document.getElementById('bakObservaciones').value = b.observaciones || '';
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalBackupNAS')).show();
+}
+</script>
+{% endblock %}

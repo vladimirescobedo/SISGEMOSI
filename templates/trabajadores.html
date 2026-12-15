@@ -56,6 +56,9 @@
             <button class="btn btn-outline-success fw-bold shadow-sm" data-bs-toggle="modal" data-bs-target="#modalExportarTrabajadores">
                 <i class="bi bi-download me-1"></i> Exportar Lista
             </button>
+            <button class="btn btn-outline-primary fw-bold shadow-sm" data-bs-toggle="modal" data-bs-target="#modalReporteBienesTrabajador">
+                <i class="bi bi-person-lines-fill me-1"></i> Bienes por Trabajador
+            </button>
         </div>
     </div>
 </div>
@@ -97,10 +100,10 @@
         <span class="small fw-bold text-muted"><i class="bi bi-sort-down me-1"></i> Ordenar:</span>
         <div class="d-flex flex-wrap gap-2">
             <button type="button" class="btn btn-sm btn-outline-primary fw-bold" onclick="ordenarManualTrabajadores(1, 'asc')">
-                <i class="bi bi-sort-alpha-down me-1"></i> Apellidos y Nombres (A ➔ Z)
+                <i class="bi bi-sort-alpha-down me-1"></i> Nombres y Apellidos (A ➔ Z)
             </button>
             <button type="button" class="btn btn-sm btn-outline-primary fw-bold" onclick="ordenarManualTrabajadores(1, 'desc')">
-                <i class="bi bi-sort-alpha-up-alt me-1"></i> Apellidos y Nombres (Z ➔ A)
+                <i class="bi bi-sort-alpha-up-alt me-1"></i> Nombres y Apellidos (Z ➔ A)
             </button>
             <button type="button" class="btn btn-sm btn-outline-secondary fw-bold" onclick="ordenarManualTrabajadores(0, 'asc')">
                 <i class="bi bi-sort-numeric-down me-1"></i> DNI (Menor ➔ Mayor)
@@ -129,7 +132,7 @@
                 <thead class="table-dark">
                     <tr>
                         <th class="sortable-header" onclick="ordenarColumnaTrabajadores(0)" style="width: 10%;"><i class="bi bi-person-vcard me-1"></i>DNI <span id="sortTr0">↕</span></th>
-                        <th class="sortable-header" onclick="ordenarColumnaTrabajadores(1)" style="width: 22%;"><i class="bi bi-person-lines-fill me-1"></i>Apellidos y Nombres <span id="sortTr1">↕</span></th>
+                        <th class="sortable-header" onclick="ordenarColumnaTrabajadores(1)" style="width: 22%;"><i class="bi bi-person-lines-fill me-1"></i>Nombres y Apellidos <span id="sortTr1">↕</span></th>
                         <th class="sortable-header" onclick="ordenarColumnaTrabajadores(2)" style="width: 15%;"><i class="bi bi-person-workspace me-1"></i>Cargo <span id="sortTr2">↕</span></th>
                         <th class="sortable-header" onclick="ordenarColumnaTrabajadores(3)" style="width: 10%;"><i class="bi bi-file-earmark-text me-1"></i>Contrato <span id="sortTr3">↕</span></th>
                         <th class="sortable-header" onclick="ordenarColumnaTrabajadores(4)" style="width: 9%;"><i class="bi bi-telephone me-1"></i>Teléfono <span id="sortTr4">↕</span></th>
@@ -145,7 +148,7 @@
                     <tr>
                         <td><span class="badge bg-dark fs-6">{{ t.dni }}</span></td>
                         <td>
-                            <div class="fw-bold">{{ t.apellido_paterno }} {{ t.apellido_materno }}, {{ t.nombres }}</div>
+                            <div class="fw-bold">{{ t.nombres }} {{ t.apellido_paterno }} {{ t.apellido_materno }}</div>
                         </td>
                         <td><span class="badge bg-primary bg-opacity-10 text-primary fs-6">{{ t.cargo or '-' }}</span></td>
                         <td><small class="fw-bold text-secondary">{{ t.tipo_contrato or '-' }}</small></td>
@@ -208,12 +211,12 @@
     </div>
     <div class="table-responsive">
         <table class="table table-hover table-striped align-middle mb-0">
-            <thead class="table-secondary"><tr><th>DNI</th><th>Apellidos y Nombres</th><th>Cargo</th><th>Contrato</th><th class="text-center">Acciones</th></tr></thead>
+            <thead class="table-secondary"><tr><th>DNI</th><th>Nombres y Apellidos</th><th>Cargo</th><th>Contrato</th><th class="text-center">Acciones</th></tr></thead>
             <tbody>
             {% for t in trabajadores_antiguos %}
             <tr>
                 <td><span class="badge bg-dark">{{ t.dni }}</span></td>
-                <td class="fw-bold">{{ t.apellido_paterno }} {{ t.apellido_materno }}, {{ t.nombres }}</td>
+                <td class="fw-bold">{{ t.nombres }} {{ t.apellido_paterno }} {{ t.apellido_materno }}</td>
                 <td>{{ t.cargo or '-' }}</td><td>{{ t.tipo_contrato or '-' }}</td>
                 <td class="text-center">
                     <a class="btn btn-sm btn-outline-success" title="Generar ficha de sistemas y permisos" href="{{ url_for('ficha_accesos_trabajador', trabajador_id=t.id) }}">
@@ -281,7 +284,7 @@
                         <div class="col-12">
                             <label class="form-label fw-bold">Información que desea exportar</label>
                             <div class="row g-2">
-                                {% for valor, etiqueta in [('dni', 'DNI'), ('nombre', 'Apellidos y nombres'), ('cargo', 'Cargo'), ('tipo_contrato', 'Tipo de contrato'), ('telefono', 'Teléfono'), ('celular_institucional', 'Celular institucional'), ('correo_institucional', 'Correo institucional'), ('correo_personal', 'Correo personal'), ('fecha_nacimiento', 'Fecha de nacimiento')] %}
+                                {% for valor, etiqueta in [('dni', 'DNI'), ('nombre', 'Nombres y apellidos'), ('cargo', 'Cargo'), ('tipo_contrato', 'Tipo de contrato'), ('telefono', 'Teléfono'), ('celular_institucional', 'Celular institucional'), ('correo_institucional', 'Correo institucional'), ('correo_personal', 'Correo personal'), ('fecha_nacimiento', 'Fecha de nacimiento')] %}
                                 <div class="col-md-4">
                                     <label class="form-check border rounded p-2 h-100">
                                         <input class="form-check-input ms-0 me-2" type="checkbox" name="campos" value="{{ valor }}" {% if valor in ['dni', 'nombre', 'cargo'] %}checked{% endif %}>
@@ -530,16 +533,17 @@ function mostrarAccesosDelCargo() {
 }
 
 function filtrarTablaTrabajadores() {
-    let txt = document.getElementById('buscadorTrabajadores').value.toLowerCase().trim();
-    let cargoSel = document.getElementById('filtroCargo').value.toLowerCase().trim();
-    let contratoSel = document.getElementById('filtroContrato').value.toLowerCase().trim();
+    let txt = normalizarTextoBusqueda(document.getElementById('buscadorTrabajadores').value).trim();
+    let cargoSel = normalizarTextoBusqueda(document.getElementById('filtroCargo').value).trim();
+    let contratoSel = normalizarTextoBusqueda(document.getElementById('filtroContrato').value).trim();
     let filas = document.querySelectorAll('#tbodyTrabajadores tr');
 
     filas.forEach(f => {
         if (f.id === 'filaSinTrabajadores') return;
-        let textoTotal = f.innerText.toLowerCase();
-        let cargoFila = f.children[2] ? f.children[2].innerText.toLowerCase().trim() : '';
-        let contratoFila = f.children[3] ? f.children[3].innerText.toLowerCase().trim() : '';
+        let textoTotal = normalizarTextoBusqueda(f.innerText);
+        let celdas = f.querySelectorAll('td:not(.sisgemosi-rownum-cell)');
+        let cargoFila = celdas[2] ? normalizarTextoBusqueda(celdas[2].innerText).trim() : '';
+        let contratoFila = celdas[3] ? normalizarTextoBusqueda(celdas[3].innerText).trim() : '';
 
         let okBusqueda = (txt === '') || textoTotal.includes(txt);
         let okCargo = (cargoSel === '') || cargoFila.includes(cargoSel);
@@ -686,4 +690,5 @@ function validarExportacionTrabajadores(event) {
 }
 
 </script>
+{% include "partials/modal_reporte_bienes_trabajador.html" %}
 {% endblock %}

@@ -1,0 +1,845 @@
+{% extends "base.html" %}
+{% block extra_css %}
+    .sup-kpi-card {
+        border-radius: 14px;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+    }
+    .sup-item-card {
+        border-radius: 14px;
+        transition: box-shadow 0.2s ease;
+    }
+    .sup-btn-touch {
+        min-height: 44px;
+        font-weight: 700;
+    }
+{% endblock %}
+
+{% block content %}
+<link rel="stylesheet" href="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.css">
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<div class="container-fluid px-2 px-md-3 pb-5">
+    <!-- Encabezado -->
+    <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2 mb-3">
+        <div>
+            <span class="badge bg-success mb-1"><i class="bi bi-phone-fill me-1"></i> CHECKLIST MÓVIL + SYNC CAD</span>
+            <h3 class="fw-bold mb-1"><i class="bi bi-clipboard2-check-fill text-success me-2"></i>Supervisión de Inventario — {{ categoria }}</h3>
+            <p class="text-muted small mb-0">
+                Verifica oficina por oficina si el bien patrimonial existe, confirma su piso/oficina (se refleja en Bienes Patrimoniales CAD) y valida al responsable.
+            </p>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            <div class="btn-group btn-group-sm" role="group" aria-label="Sección de supervisión">
+                <a href="/supervision-inventario?categoria=INFORMATICOS"
+                   class="btn {% if categoria == 'INFORMATICOS' %}btn-dark{% else %}btn-outline-dark{% endif %} fw-bold">
+                    <i class="bi bi-pc-display me-1"></i>Equipos
+                </a>
+                <a href="/supervision-inventario?categoria=MOBILIARIO"
+                   class="btn {% if categoria == 'MOBILIARIO' %}btn-warning{% else %}btn-outline-warning{% endif %} fw-bold">
+                    <i class="bi bi-table me-1"></i>Mobiliario
+                </a>
+            </div>
+            {% if puede_modificar %}
+            <button type="button" class="btn btn-primary btn-sm fw-bold" onclick="abrirLectorCodigoSup()">
+                <i class="bi bi-upc-scan me-1"></i> Escanear Código
+            </button>
+            {% endif %}
+            <a href="/bienes-patrimoniales" class="btn btn-outline-warning btn-sm fw-bold">
+                <i class="bi bi-geo-alt-fill me-1"></i> Ver en CAD
+            </a>
+            <a href="/supervision-inventario/exportar-excel?categoria={{ categoria }}" class="btn btn-success btn-sm fw-bold">
+                <i class="bi bi-file-earmark-excel-fill me-1"></i> Excel Completo
+            </a>
+        </div>
+    </div>
+
+    <!-- KPIs de Avance -->
+    <div class="row g-2 mb-3">
+        <div class="col-6 col-md-3">
+            <div class="p-3 sup-kpi-card bg-body-tertiary text-center">
+                <div class="small text-muted fw-bold text-uppercase">Total Equipos</div>
+                <div id="kpiTotal" class="fs-3 fw-bold text-primary">{{ totales.total }}</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="p-3 sup-kpi-card bg-success bg-opacity-10 text-center">
+                <div class="small text-success fw-bold text-uppercase">Sí Existe</div>
+                <div id="kpiSi" class="fs-3 fw-bold text-success">{{ totales.si_existe }}</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="p-3 sup-kpi-card bg-danger bg-opacity-10 text-center">
+                <div class="small text-danger fw-bold text-uppercase">No Existe</div>
+                <div id="kpiNo" class="fs-3 fw-bold text-danger">{{ totales.no_existe }}</div>
+            </div>
+        </div>
+        <div class="col-6 col-md-3">
+            <div class="p-3 sup-kpi-card bg-secondary bg-opacity-10 text-center">
+                <div class="small text-secondary fw-bold text-uppercase">Pendientes</div>
+                <div id="kpiPend" class="fs-3 fw-bold text-secondary">{{ totales.pendiente }}</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Selector Rápido de Piso / Oficina Actual (para ir oficina por oficina en celular) -->
+    <div class="card border-0 shadow-sm rounded-4 mb-3">
+        <div class="card-body py-3">
+            <div class="fw-bold small text-primary mb-2">
+                <i class="bi bi-geo-alt-fill me-1"></i> Oficina donde te encuentras ahora (se prellenará al marcar cada equipo):
+            </div>
+            <div class="row g-2">
+                <div class="col-md-4">
+                    <label class="form-label small fw-bold mb-1">Piso Actual</label>
+                    <select id="pisoActual" class="form-select form-select-sm" onchange="actualizarAmbientesActuales()">
+                        {% for f in floors %}
+                        <option value="{{ f.number }}">{{ f.label or ('Piso ' ~ f.number) }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-5">
+                    <label class="form-label small fw-bold mb-1">Oficina / Ambiente</label>
+                    <select id="ambienteActualSelect" class="form-select form-select-sm" onchange="sincronizarAmbienteTexto()"></select>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label small fw-bold mb-1">O escribir ambiente</label>
+                    <input id="ambienteActualTexto" type="text" class="form-control form-control-sm" placeholder="Ej: Oficina UTI">
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Buscador y Filtros -->
+    <div class="card border-0 shadow-sm rounded-4 mb-3">
+        <div class="card-body py-3">
+            <div class="row g-2 align-items-center">
+                <div class="col-md-4">
+                    <div class="input-group">
+                        <input id="buscadorSup" type="text" class="form-control" placeholder="Buscar por código margesí, serie, denominación o responsable..." oninput="filtrarChecklist()">
+                        {% if puede_modificar %}
+                        <button type="button" class="btn btn-primary fw-bold" onclick="abrirLectorCodigoSup()" title="Escanear código de barras con cámara">
+                            <i class="bi bi-camera-fill"></i>
+                        </button>
+                        {% endif %}
+                    </div>
+                </div>
+                <div class="col-md-4">
+                    <select id="filtroDenomSup" class="form-select" onchange="filtrarChecklist()">
+                        <option value="">-- Todas las denominaciones --</option>
+                        {% for r in resumen_denominaciones %}
+                        <option value="{{ r.denominacion }}">{{ r.denominacion }} ({{ r.total }})</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-4 d-flex flex-wrap gap-1 justify-content-md-end">
+                    <button type="button" class="btn btn-sm btn-dark filtro-estado-btn active" data-estado="TODOS" onclick="cambiarFiltroEstado('TODOS', this)">Todos</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary filtro-estado-btn" data-estado="PENDIENTE" onclick="cambiarFiltroEstado('PENDIENTE', this)">Pendientes</button>
+                    <button type="button" class="btn btn-sm btn-outline-success filtro-estado-btn" data-estado="SI EXISTE" onclick="cambiarFiltroEstado('SI EXISTE', this)">Sí Existe</button>
+                    <button type="button" class="btn btn-sm btn-outline-danger filtro-estado-btn" data-estado="NO EXISTE" onclick="cambiarFiltroEstado('NO EXISTE', this)">No Existe</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Lista / Checklist Mobile-First -->
+    <div id="checklistCards" class="row g-2 mb-4"></div>
+
+    <!-- Resumen Final de Todos los Equipos -->
+    <div class="card border-0 shadow-sm rounded-4 mb-4">
+        <div class="card-header bg-transparent border-bottom py-3">
+            <h5 class="fw-bold mb-0"><i class="bi bi-bar-chart-steps text-primary me-2"></i>Resumen de Denominaciones y Cantidades</h5>
+        </div>
+        <div class="card-body">
+            <div class="table-responsive">
+                <table class="table table-sm table-bordered align-middle mb-0" id="tablaResumenDenom">
+                    <thead class="table-dark text-center">
+                        <tr>
+                            <th>Denominación del bien</th>
+                            <th>Total</th>
+                            <th>Sí Existe</th>
+                            <th>No Existe</th>
+                            <th>Pendientes</th>
+                            <th>En CAD</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tbodyResumenDenom"></tbody>
+                    <tfoot class="table-secondary fw-bold text-center">
+                        <tr>
+                            <td class="text-start">TOTAL GENERAL</td>
+                            <td id="footTotal">{{ totales.total }}</td>
+                            <td id="footSi" class="text-success">{{ totales.si_existe }}</td>
+                            <td id="footNo" class="text-danger">{{ totales.no_existe }}</td>
+                            <td id="footPend">{{ totales.pendiente }}</td>
+                            <td id="footCad" class="text-primary">{{ totales.en_cad }}</td>
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- Resumen por Piso -->
+    <div class="card border-0 shadow-sm rounded-4">
+        <div class="card-header bg-transparent border-bottom py-3">
+            <h5 class="fw-bold mb-0"><i class="bi bi-building text-warning me-2"></i>Resumen por Piso / Ubicación</h5>
+        </div>
+        <div class="card-body">
+            <div class="table-responsive">
+                <table class="table table-sm table-bordered align-middle mb-0" id="tablaResumenPisos">
+                    <thead class="table-light text-center">
+                        <tr>
+                            <th>Piso</th>
+                            <th>Total Asignados</th>
+                            <th>Sí Existe</th>
+                            <th>No Existe</th>
+                            <th>Pendientes</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tbodyResumenPisos"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modal Lector de Código de Barras -->
+<div class="modal fade" id="modalLectorCodigoSup" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header bg-primary text-white">
+                <h5 class="modal-title fw-bold"><i class="bi bi-upc-scan me-2"></i>Escanear Código Margesí / Serie</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div id="resultadoCodigoSup" class="alert d-none small mb-3"></div>
+                <div class="d-grid mb-3">
+                    <label class="btn btn-primary fw-bold mb-0">
+                        <i class="bi bi-camera-fill me-1"></i> Tomar foto del código de barras
+                        <input id="fotoCodigoSup" type="file" accept="image/*" capture="environment" class="d-none" onchange="escanearDesdeFotoSup(this)">
+                    </label>
+                </div>
+                <div id="lectorCodigoSup" class="rounded overflow-hidden border bg-dark mb-3" style="min-height: 200px;"></div>
+                <div id="lectorFotoTmp" class="d-none"></div>
+                <div class="input-group">
+                    <input id="codigoManualSup" type="text" class="form-control" placeholder="O escribe / pistolea el código aquí..." onkeydown="if(event.key==='Enter'){event.preventDefault();buscarCodigoManualSup();}">
+                    <button type="button" class="btn btn-outline-primary fw-bold" onclick="buscarCodigoManualSup()">Buscar</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modal Confirmación SÍ EXISTE / Editar Supervisión -->
+<div class="modal fade" id="modalSupervisionItem" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <form class="modal-content" onsubmit="guardarSupervisionModal(event)">
+            <div class="modal-header bg-success text-white">
+                <h5 class="modal-title fw-bold"><i class="bi bi-check2-circle me-2"></i>Confirmar Equipo en Oficina</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="supEquipoId">
+                <input type="hidden" id="supEstadoExistencia" value="SI EXISTE">
+                <div class="p-2 rounded bg-body-tertiary border mb-3">
+                    <div id="supTituloEquipo" class="fw-bold"></div>
+                    <div id="supSubtituloEquipo" class="small text-muted"></div>
+                </div>
+                <div class="row g-2 mb-3">
+                    <div class="col-5">
+                        <label class="form-label fw-bold small">Piso (CAD)</label>
+                        <select id="supPiso" class="form-select" onchange="cargarAmbientesModal()" required>
+                            {% for f in floors %}
+                            <option value="{{ f.number }}">Piso {{ f.number }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-7">
+                        <label class="form-label fw-bold small">Oficina / Ambiente (CAD)</label>
+                        <input id="supAmbiente" type="text" list="supAmbientesDatalist" class="form-control" placeholder="Ej: Coordinación Técnica" required>
+                        <datalist id="supAmbientesDatalist"></datalist>
+                    </div>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label fw-bold small">Persona Responsable del Equipo</label>
+                    <select id="supTrabajadorId" class="form-select">
+                        <option value="">-- En Almacén / Sin responsable asignado --</option>
+                        {% for t in trabajadores %}
+                        <option value="{{ t.id }}">{{ t.nombres }} {{ t.apellido_paterno }} {{ t.apellido_materno }} ({{ t.dni }}){% if t.cargo %} - {{ t.cargo }}{% endif %}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="row g-2 mb-3">
+                    <div class="col-6">
+                        <label class="form-label fw-bold small">Estado Físico</label>
+                        <select id="supEstadoFisico" class="form-select">
+                            <option value="BUENO">BUENO</option>
+                            <option value="REGULAR">REGULAR</option>
+                            <option value="MALO">MALO</option>
+                        </select>
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label fw-bold small">Verificación</label>
+                        <select id="supEstadoSelect" class="form-select">
+                            <option value="SI EXISTE">SÍ EXISTE</option>
+                            <option value="NO EXISTE">NO EXISTE</option>
+                            <option value="PENDIENTE">PENDIENTE</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="mb-2">
+                    <label class="form-label fw-bold small">Observaciones</label>
+                    <textarea id="supObservaciones" class="form-control" rows="2" placeholder="Opcional..."></textarea>
+                </div>
+                <div id="supDatosSistemaOperativo" class="border-top pt-3 mt-3 d-none">
+                    <h6 class="fw-bold text-primary mb-2">
+                        <i class="bi bi-windows me-1"></i>Datos del equipo (opcionales)
+                    </h6>
+                    <p class="small text-muted mb-2">Si no se pudo encender o verificar el equipo, deja estos campos vacíos.</p>
+                    <div class="row g-2">
+                        <div class="col-md-6">
+                            <label class="form-label fw-bold small">Sistema Operativo</label>
+                            <select id="supSistemaOperativo" class="form-select">
+                                <option value="">-- No verificado --</option>
+                                {% for so in sistemas_operativos %}
+                                <option value="{{ so }}">{{ so }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label fw-bold small">Versión de Office</label>
+                            <select id="supVersionOffice" class="form-select">
+                                <option value="">-- No verificado --</option>
+                                {% for off in versiones_office %}
+                                <option value="{{ off }}">{{ off }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label fw-bold small">IP de la máquina</label>
+                            <input id="supIpAddress" type="text" class="form-control" maxlength="45" placeholder="Ej: 192.168.1.25">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label fw-bold small">Nombre del equipo (Host)</label>
+                            <input id="supNombreEquipo" type="text" class="form-control" maxlength="255" placeholder="Ej: DESKTOP-ABC123">
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                <button type="submit" id="btnGuardarSup" class="btn btn-success fw-bold">
+                    <i class="bi bi-check-lg me-1"></i>Confirmar y Reflejar en CAD
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    let supItems = {{ items|tojson }};
+    let resumenDenom = {{ resumen_denominaciones|tojson }};
+    let resumenPisos = {{ resumen_pisos|tojson }};
+    const roomsByFloor = {{ rooms_by_floor|tojson }};
+    const sistemasOperativos = {{ sistemas_operativos|tojson }};
+    const versionesOffice = {{ versiones_office|tojson }};
+    const puedeModificar = {{ 'true' if puede_modificar else 'false' }};
+    let estadoFiltro = "TODOS";
+    let modalSup = null;
+    let modalLectorSup = null;
+    let lectorSup = null;
+
+    document.addEventListener("DOMContentLoaded", () => {
+        modalSup = new bootstrap.Modal(document.getElementById("modalSupervisionItem"));
+        modalLectorSup = new bootstrap.Modal(document.getElementById("modalLectorCodigoSup"));
+        document.getElementById("modalLectorCodigoSup").addEventListener("hidden.bs.modal", detenerLectorCodigoSup);
+        actualizarAmbientesActuales();
+        filtrarChecklist();
+        renderResumenes();
+        const codigoInicial = new URLSearchParams(window.location.search).get("codigo");
+        if (codigoInicial) {
+            procesarCodigoEscaneadoSup(codigoInicial);
+        }
+    });
+
+    function mostrarResultadoCodigoSup(msg, tipo) {
+        const box = document.getElementById("resultadoCodigoSup");
+        box.className = `alert alert-${tipo} small mb-3`;
+        box.textContent = msg;
+    }
+
+    function abrirLectorCodigoSup() {
+        document.getElementById("codigoManualSup").value = "";
+        document.getElementById("resultadoCodigoSup").className = "alert d-none small mb-3";
+        modalLectorSup.show();
+        setTimeout(async () => {
+            if (typeof Html5Qrcode === "undefined") {
+                mostrarResultadoCodigoSup("No se cargó el componente de cámara. Usa 'Tomar foto del código' o el campo manual.", "warning");
+                return;
+            }
+            if (!window.isSecureContext) {
+                mostrarResultadoCodigoSup("El navegador bloquea la cámara en vivo porque la URL no es HTTPS seguro. Usa 'Tomar foto del código' o entra por https://.", "warning");
+                return;
+            }
+            if (lectorSup) return;
+            lectorSup = new Html5Qrcode("lectorCodigoSup");
+            const config = { fps: 12, qrbox: { width: 260, height: 140 } };
+            try {
+                let cameraConfig = { facingMode: "environment" };
+                try {
+                    const cams = await Html5Qrcode.getCameras();
+                    if (cams && cams.length) {
+                        const trasera = cams.find(c => /back|rear|trasera|environment/i.test(c.label || ""));
+                        cameraConfig = trasera ? trasera.id : cams[cams.length - 1].id;
+                    }
+                } catch (_) {}
+                await lectorSup.start(cameraConfig, config, codigo => procesarCodigoEscaneadoSup(codigo), () => {});
+            } catch (err) {
+                const detalle = (err && (err.name || err.message)) ? ` (${err.name || err.message})` : "";
+                mostrarResultadoCodigoSup(
+                    `No se pudo activar la cámara en vivo${detalle}. Puedes usar el botón "Tomar foto del código" o habilitar el permiso de cámara en el candado/icono de la barra de direcciones.`,
+                    "warning"
+                );
+            }
+        }, 300);
+    }
+
+    function _redimensionarImagenParaScan(file, maxDim = 1400) {
+        return new Promise((resolve) => {
+            const img = new Image();
+            const url = URL.createObjectURL(file);
+            img.onload = () => {
+                URL.revokeObjectURL(url);
+                let w = img.naturalWidth || img.width;
+                let h = img.naturalHeight || img.height;
+                if (w > maxDim || h > maxDim) {
+                    const ratio = Math.min(maxDim / w, maxDim / h);
+                    w = Math.round(w * ratio);
+                    h = Math.round(h * ratio);
+                }
+                const canvas = document.createElement("canvas");
+                canvas.width = w;
+                canvas.height = h;
+                const ctx = canvas.getContext("2d");
+                ctx.drawImage(img, 0, 0, w, h);
+                canvas.toBlob(blob => {
+                    if (!blob) {
+                        resolve({ file, canvas });
+                        return;
+                    }
+                    resolve({
+                        file: new File([blob], "scan.jpg", { type: "image/jpeg" }),
+                        canvas,
+                    });
+                }, "image/jpeg", 0.92);
+            };
+            img.onerror = () => {
+                URL.revokeObjectURL(url);
+                resolve({ file, canvas: null });
+            };
+            img.src = url;
+        });
+    }
+
+    async function escanearDesdeFotoSup(input) {
+        const file = input.files && input.files[0];
+        if (!file) return;
+        await detenerLectorCodigoSup();
+        mostrarResultadoCodigoSup("Procesando foto del código de barras...", "info");
+
+        try {
+            const { file: resizedFile, canvas } = await _redimensionarImagenParaScan(file);
+            let codigoDetectado = "";
+
+            // 1. Intentar BarcodeDetector nativo (Android Chrome)
+            if ("BarcodeDetector" in window && canvas) {
+                try {
+                    const detector = new BarcodeDetector({
+                        formats: ["code_128", "code_39", "ean_13", "ean_8", "itf", "codabar", "qr_code"]
+                    });
+                    const barcodes = await detector.detect(canvas);
+                    if (barcodes && barcodes.length && barcodes[0].rawValue) {
+                        codigoDetectado = barcodes[0].rawValue;
+                    }
+                } catch (_) {}
+            }
+
+            // 2. Respaldo con Html5Qrcode en contenedor aislado
+            if (!codigoDetectado && typeof Html5Qrcode !== "undefined") {
+                const tempScanner = new Html5Qrcode("lectorFotoTmp");
+                try {
+                    codigoDetectado = await tempScanner.scanFile(resizedFile, false);
+                } catch (_) {
+                    try {
+                        codigoDetectado = await tempScanner.scanFile(file, false);
+                    } catch (_) {}
+                } finally {
+                    try { tempScanner.clear(); } catch (_) {}
+                }
+            }
+
+            if (codigoDetectado) {
+                procesarCodigoEscaneadoSup(codigoDetectado);
+            } else {
+                mostrarResultadoCodigoSup(
+                    "No se detectó ningún código de barras en la foto. Acerca más la etiqueta bien enfocada o escribe el código abajo.",
+                    "warning"
+                );
+            }
+        } catch (err) {
+            mostrarResultadoCodigoSup("Error al leer la foto: " + (err?.message || "intenta nuevamente"), "danger");
+        } finally {
+            input.value = "";
+        }
+    }
+
+    async function detenerLectorCodigoSup() {
+        if (!lectorSup) return;
+        const instancia = lectorSup;
+        lectorSup = null;
+        try {
+            await instancia.stop();
+        } catch (_) {}
+        try {
+            instancia.clear();
+        } catch (_) {}
+    }
+
+    function buscarCodigoManualSup() {
+        const codigo = document.getElementById("codigoManualSup").value.trim();
+        if (codigo) procesarCodigoEscaneadoSup(codigo);
+    }
+
+    function procesarCodigoEscaneadoSup(codigo) {
+        detenerLectorCodigoSup();
+        const limpio = normalizarTextoBusqueda(codigo).trim();
+        let encontrado = supItems.find(it =>
+            normalizarTextoBusqueda(it.codigo_margesi).trim() === limpio ||
+            normalizarTextoBusqueda(it.serie).trim() === limpio
+        );
+        if (!encontrado && limpio.length >= 4) {
+            encontrado = supItems.find(it =>
+                normalizarTextoBusqueda(it.codigo_margesi).includes(limpio) ||
+                normalizarTextoBusqueda(it.serie).includes(limpio)
+            );
+        }
+        if (encontrado) {
+            if (encontrado.estado_existencia !== "PENDIENTE") {
+                mostrarResultadoCodigoSup(
+                    `Equipo ya registrado: ${encontrado.codigo_margesi || "sin código"} ya fue marcado como ${encontrado.estado_existencia}.`,
+                    "warning"
+                );
+                return;
+            }
+            modalLectorSup.hide();
+            abrirModalSiExiste(encontrado.equipo_id);
+            return;
+        }
+        mostrarResultadoCodigoSup("Buscando código en catálogo...", "info");
+        fetch(`/api/equipos/buscar-codigo/${encodeURIComponent(codigo.trim())}`)
+            .then(res => res.json().then(data => ({ ok: res.ok, data })))
+            .then(({ ok, data }) => {
+                if (!ok) throw new Error(data.error || "No se encontró el equipo.");
+                if (data.supervision_estado !== "PENDIENTE") {
+                    mostrarResultadoCodigoSup(
+                        `Equipo ya registrado: ${data.codigo || "sin código"} ya fue marcado como ${data.supervision_estado}.`,
+                        "warning"
+                    );
+                    return;
+                }
+                if (data.categoria !== "{{ categoria }}") {
+                    window.location.href = `/supervision-inventario?categoria=${encodeURIComponent(data.categoria)}&codigo=${encodeURIComponent(data.codigo || codigo.trim())}`;
+                    return;
+                }
+                modalLectorSup.hide();
+                abrirModalSiExiste(data.id);
+            })
+            .catch(err => mostrarResultadoCodigoSup(err.message, "danger"));
+    }
+
+    function mostrarConfirmacionCambioCategoria(equipo) {
+        const box = document.getElementById("resultadoCodigoSup");
+        box.className = "alert alert-warning small mb-3";
+        box.innerHTML = `
+            <div class="fw-bold mb-1">Equipo encontrado en otra categoría</div>
+            <div class="mb-2">
+                El bien <strong>${esc(equipo.codigo || "")} - ${esc(equipo.descripcion || "")}</strong>
+                pertenece actualmente a <strong>${esc(equipo.categoria)}</strong>.
+                ¿Deseas cambiarlo a <strong>{{ categoria }}</strong>?
+            </div>
+            <div class="d-flex gap-2">
+                <button type="button" class="btn btn-success btn-sm fw-bold" onclick="cambiarCategoriaYSupervisar(${equipo.id})">
+                    <i class="bi bi-check-lg me-1"></i>Sí, cambiar a {{ categoria }}
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('resultadoCodigoSup').className='alert d-none small mb-3'">
+                    No, cancelar
+                </button>
+            </div>
+        `;
+    }
+
+    async function cambiarCategoriaYSupervisar(equipoId) {
+        mostrarResultadoCodigoSup("Cambiando categoría a {{ categoria }}...", "info");
+        try {
+            const res = await fetch("/api/equipos/cambiar-categoria", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "X-CSRFToken": getCsrf() },
+                body: JSON.stringify({ equipo_id: equipoId, nueva_categoria: "{{ categoria }}" }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || "No se pudo cambiar la categoría.");
+            if (data.item) {
+                const idx = supItems.findIndex(x => x.equipo_id === data.item.equipo_id);
+                if (idx >= 0) supItems[idx] = data.item;
+                else supItems.unshift(data.item);
+                filtrarChecklist();
+            }
+            modalLectorSup.hide();
+            abrirModalSiExiste(equipoId);
+        } catch (err) {
+            mostrarResultadoCodigoSup(err.message, "danger");
+        }
+    }
+
+    function esc(v) {
+        return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function esEquipoLaptopOCpu(it) {
+        const tipo = normalizarTextoBusqueda(`${it.tipo_equipo || ""} ${it.denominacion || ""}`);
+        return tipo.includes("LAPTOP") || tipo.includes("CPU") || tipo.includes("UNIDAD CENTRAL DE PROCESO");
+    }
+
+    function getCsrf() {
+        const m = document.querySelector('meta[name="csrf-token"]');
+        return m ? m.content : "";
+    }
+
+    function actualizarAmbientesActuales() {
+        const piso = document.getElementById("pisoActual").value;
+        const sel = document.getElementById("ambienteActualSelect");
+        const rooms = roomsByFloor[String(piso)] || [];
+        sel.innerHTML = `<option value="">-- Seleccionar oficina --</option>` +
+            rooms.map(r => `<option value="${esc(r.name)}">${esc(r.name)}</option>`).join("");
+        if (rooms.length) {
+            sel.value = rooms[0].name;
+            document.getElementById("ambienteActualTexto").value = rooms[0].name;
+        } else {
+            document.getElementById("ambienteActualTexto").value = "";
+        }
+    }
+
+    function sincronizarAmbienteTexto() {
+        const val = document.getElementById("ambienteActualSelect").value;
+        if (val) document.getElementById("ambienteActualTexto").value = val;
+    }
+
+    function cargarAmbientesModal() {
+        const piso = document.getElementById("supPiso").value;
+        const dl = document.getElementById("supAmbientesDatalist");
+        const rooms = roomsByFloor[String(piso)] || [];
+        dl.innerHTML = rooms.map(r => `<option value="${esc(r.name)}">`).join("");
+    }
+
+    function cambiarFiltroEstado(estado, btn) {
+        estadoFiltro = estado;
+        document.querySelectorAll(".filtro-estado-btn").forEach(b => {
+            b.classList.remove("active", "btn-dark");
+        });
+        btn.classList.add("active");
+        filtrarChecklist();
+    }
+
+    function filtrarChecklist() {
+        const q = normalizarTextoBusqueda(document.getElementById("buscadorSup").value).trim();
+        const denom = document.getElementById("filtroDenomSup").value;
+        const filtered = supItems.filter(it => {
+            if (estadoFiltro !== "TODOS" && it.estado_existencia !== estadoFiltro) return false;
+            if (denom && it.denominacion !== denom) return false;
+            if (q) {
+                const hay = normalizarTextoBusqueda([
+                    it.codigo_margesi, it.denominacion, it.marca, it.modelo,
+                    it.serie, it.responsable_nombre, it.ambiente, it.ip_address,
+                    it.nombre_equipo, "piso " + it.piso
+                ].join(" "));
+                if (!hay.includes(q)) return false;
+            }
+            return true;
+        });
+        renderChecklist(filtered);
+    }
+
+    function renderChecklist(list) {
+        const cont = document.getElementById("checklistCards");
+        if (!list.length) {
+            cont.innerHTML = `<div class="col-12 text-center text-muted py-4">No hay equipos que coincidan con el filtro.</div>`;
+            return;
+        }
+        cont.innerHTML = list.map((it, idx) => {
+            const borderCls = it.estado_existencia === "SI EXISTE" ? "border-success"
+                : (it.estado_existencia === "NO EXISTE" ? "border-danger" : "border-secondary-subtle");
+            const badgeCls = it.estado_existencia === "SI EXISTE" ? "bg-success"
+                : (it.estado_existencia === "NO EXISTE" ? "bg-danger" : "bg-secondary");
+            const cadBadge = it.en_plano_cad
+                ? `<span class="badge bg-warning text-dark">En CAD: Piso ${it.piso}${it.ambiente ? " · " + esc(it.ambiente) : ""}</span>`
+                : `<span class="badge bg-body-secondary text-body border">Sin ubicar en CAD</span>`;
+            const datosSo = esEquipoLaptopOCpu(it) ? `
+                <div class="small text-muted mt-2">
+                    <div><i class="bi bi-windows me-1"></i>SO: ${esc(it.sistema_operativo || "No verificado")} · Office: ${esc(it.version_office || "No verificado")}</div>
+                    <div>IP: ${esc(it.ip_address || "-")} · Host: ${esc(it.nombre_equipo || "-")}</div>
+                </div>` : "";
+
+            const botones = puedeModificar ? `
+                <div class="d-flex gap-2 mt-2">
+                    <button type="button" class="btn btn-success sup-btn-touch flex-grow-1" onclick="abrirModalSiExiste(${it.equipo_id})">
+                        <i class="bi bi-check-circle-fill me-1"></i>SÍ EXISTE
+                    </button>
+                    <button type="button" class="btn btn-outline-danger sup-btn-touch" onclick="marcarNoExiste(${it.equipo_id})">
+                        <i class="bi bi-x-circle-fill me-1"></i>NO EXISTE
+                    </button>
+                </div>` : "";
+
+            return `
+                <div class="col-12 col-md-6 col-xl-4">
+                    <div class="card sup-item-card h-100 shadow-sm border-2 ${borderCls}">
+                        <div class="card-body d-flex flex-column justify-content-between p-3">
+                            <div>
+                                <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
+                                    <span class="badge bg-dark">#${idx + 1} · ${esc(it.codigo_margesi || "SIN CÓDIGO")}</span>
+                                    <span class="badge ${badgeCls}">${esc(it.estado_existencia)}</span>
+                                </div>
+                                <h6 class="fw-bold mb-1">${esc(it.denominacion)}</h6>
+                                <div class="small text-muted mb-2">
+                                    ${esc(it.marca || "-")} / ${esc(it.modelo || "-")} · Serie: <span class="font-monospace">${esc(it.serie || "-")}</span>
+                                </div>
+                                <div class="small mb-1">
+                                    <i class="bi bi-person-badge text-primary me-1"></i><strong>Responsable:</strong> ${esc(it.responsable_nombre)}
+                                </div>
+                                <div class="d-flex flex-wrap gap-1 mt-1">${cadBadge}</div>
+                                ${datosSo}
+                            </div>
+                            ${botones}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }).join("");
+    }
+
+    function abrirModalSiExiste(equipoId) {
+        const it = supItems.find(x => x.equipo_id === equipoId);
+        if (!it) return;
+        const pisoActual = document.getElementById("pisoActual").value;
+        const ambActual = document.getElementById("ambienteActualTexto").value.trim() || document.getElementById("ambienteActualSelect").value;
+
+        document.getElementById("supEquipoId").value = it.equipo_id;
+        document.getElementById("supTituloEquipo").innerText = `${it.codigo_margesi} — ${it.denominacion}`;
+        document.getElementById("supSubtituloEquipo").innerText = `${it.marca || "-"} / ${it.modelo || "-"} · Serie: ${it.serie || "-"}`;
+        document.getElementById("supPiso").value = String(it.en_plano_cad ? it.piso : pisoActual);
+        cargarAmbientesModal();
+        document.getElementById("supAmbiente").value = (it.en_plano_cad && it.ambiente) ? it.ambiente : (ambActual || `Piso ${pisoActual}`);
+        document.getElementById("supTrabajadorId").value = it.trabajador_id ? String(it.trabajador_id) : "";
+        document.getElementById("supEstadoFisico").value = it.estado_conservacion || "BUENO";
+        document.getElementById("supEstadoSelect").value = "SI EXISTE";
+        document.getElementById("supObservaciones").value = it.observaciones || "";
+        const esPc = esEquipoLaptopOCpu(it);
+        document.getElementById("supDatosSistemaOperativo").classList.toggle("d-none", !esPc);
+        document.getElementById("supSistemaOperativo").value = esPc && sistemasOperativos.includes(it.sistema_operativo)
+            ? it.sistema_operativo : "";
+        document.getElementById("supVersionOffice").value = esPc && versionesOffice.includes(it.version_office)
+            ? it.version_office : "";
+        document.getElementById("supIpAddress").value = esPc ? (it.ip_address || "") : "";
+        document.getElementById("supNombreEquipo").value = esPc ? (it.nombre_equipo || "") : "";
+        modalSup.show();
+    }
+
+    async function marcarNoExiste(equipoId) {
+        const it = supItems.find(x => x.equipo_id === equipoId);
+        if (!it) return;
+        if (!confirm(`¿Marcar "${it.codigo_margesi} - ${it.denominacion}" como NO EXISTE en oficina?`)) return;
+        await enviarSupervision({
+            equipo_id: equipoId,
+            estado_existencia: "NO EXISTE",
+            piso: Number(document.getElementById("pisoActual").value || 1),
+            ambiente: "NO UBICADO (NO EXISTE)",
+            trabajador_id: it.trabajador_id || "",
+            estado_conservacion: it.estado_conservacion || "BUENO",
+            observaciones: it.observaciones || "",
+        });
+    }
+
+    async function guardarSupervisionModal(e) {
+        e.preventDefault();
+        const ok = await enviarSupervision({
+            equipo_id: document.getElementById("supEquipoId").value,
+            estado_existencia: document.getElementById("supEstadoSelect").value,
+            piso: document.getElementById("supPiso").value,
+            ambiente: document.getElementById("supAmbiente").value.trim(),
+            trabajador_id: document.getElementById("supTrabajadorId").value,
+            estado_conservacion: document.getElementById("supEstadoFisico").value,
+            observaciones: document.getElementById("supObservaciones").value.trim(),
+            sistema_operativo: document.getElementById("supSistemaOperativo").value,
+            version_office: document.getElementById("supVersionOffice").value,
+            ip_address: document.getElementById("supIpAddress").value.trim(),
+            nombre_equipo: document.getElementById("supNombreEquipo").value.trim(),
+        });
+        if (ok) modalSup.hide();
+    }
+
+    async function enviarSupervision(payload) {
+        try {
+            const res = await fetch("/api/supervision-inventario/registrar", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "X-CSRFToken": getCsrf() },
+                body: JSON.stringify(payload),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || "No se pudo guardar.");
+
+            const idx = supItems.findIndex(x => x.equipo_id === data.item.equipo_id);
+            if (idx >= 0) supItems[idx] = data.item;
+            resumenDenom = data.resumen_denominaciones;
+            resumenPisos = data.resumen_pisos;
+
+            document.getElementById("kpiTotal").innerText = data.totales.total;
+            document.getElementById("kpiSi").innerText = data.totales.si_existe;
+            document.getElementById("kpiNo").innerText = data.totales.no_existe;
+            document.getElementById("kpiPend").innerText = data.totales.pendiente;
+            document.getElementById("footTotal").innerText = data.totales.total;
+            document.getElementById("footSi").innerText = data.totales.si_existe;
+            document.getElementById("footNo").innerText = data.totales.no_existe;
+            document.getElementById("footPend").innerText = data.totales.pendiente;
+            document.getElementById("footCad").innerText = data.totales.en_cad;
+
+            filtrarChecklist();
+            renderResumenes();
+            return true;
+        } catch (err) {
+            alert(err.message);
+            return false;
+        }
+    }
+
+    function renderResumenes() {
+        document.getElementById("tbodyResumenDenom").innerHTML = resumenDenom.map(r => `
+            <tr>
+                <td class="fw-semibold">${esc(r.denominacion)}</td>
+                <td class="text-center fw-bold">${r.total}</td>
+                <td class="text-center text-success fw-bold">${r.si_existe}</td>
+                <td class="text-center text-danger fw-bold">${r.no_existe}</td>
+                <td class="text-center text-secondary">${r.pendiente}</td>
+                <td class="text-center text-primary fw-bold">${r.en_cad}</td>
+            </tr>
+        `).join("");
+
+        document.getElementById("tbodyResumenPisos").innerHTML = resumenPisos.map(p => `
+            <tr>
+                <td class="fw-semibold">Piso ${p.piso}</td>
+                <td class="text-center fw-bold">${p.total}</td>
+                <td class="text-center text-success fw-bold">${p.si_existe}</td>
+                <td class="text-center text-danger fw-bold">${p.no_existe}</td>
+                <td class="text-center text-secondary">${p.pendiente}</td>
+            </tr>
+        `).join("");
+    }
+</script>
+{% endblock %}

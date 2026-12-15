@@ -364,7 +364,7 @@
                         <h5 class="fw-bold text-dark mb-0">REPORTE DE DOCUMENTOS EN ESTADO "{{ "NO LEIDOS" if tipo_activo == "NO_LEIDOS" else "RECIBIDOS" }}" EN EL SGD AL CORTE {{ fecha_corte }}</h5>
                     </div>
                     <div class="table-responsive">
-                        <table class="table table-sm sgd-table align-middle mb-0" id="tablaSGDOficial">
+                        <table class="table table-sm sgd-table align-middle mb-0" id="tablaSGDOficial" data-no-export="1">
                             <thead>
                                 <tr>
                                     <th style="text-align: center; padding-left: 8px; width: 250px;"><i class="bi bi-person-lines-fill me-1"></i>DESTINATARIO</th>
@@ -438,7 +438,7 @@
                 </div>
 
                 <div class="table-responsive border rounded">
-                    <table class="table table-hover table-striped align-middle mb-0" id="tablaListaTrabajadores">
+                    <table class="table table-hover table-striped align-middle mb-0" id="tablaListaTrabajadores" data-no-export="1">
                         <thead class="table-dark">
                             <tr>
                                 <th style="width: 7%;" class="text-center">#</th>
@@ -519,7 +519,7 @@
                             <p class="small text-muted mb-3">Permanecen en el reporte {{ "NO LEÍDOS" if tipo_activo == "NO_LEIDOS" else "RECIBIDOS" }} al corte <strong>{{ fecha_corte }}</strong>. La antigüedad se calcula desde la fecha de emisión de este mismo corte.</p>
                             {% if resultado.documentos_umbral_dias %}
                             <div class="table-responsive">
-                                <table class="table table-sm table-hover align-middle mb-0">
+                                <table class="table table-sm table-hover align-middle mb-0" data-no-export="1">
                                     <thead class="table-danger">
                                         <tr>
                                             <th>Trabajador (destinatario)</th>
@@ -701,22 +701,22 @@ function exportarTablaPDF() {
 }
 
 function filtrarTablaDinamica(texto) {
-    let filtro = texto.toLowerCase().trim();
+    let filtro = normalizarTextoBusqueda(texto).trim();
     let filas = document.querySelectorAll('#tablaSGDOficial tbody tr:not(.fila-total-pie)');
     filas.forEach(f => {
         let celda = f.querySelector('.td-persona');
         if (celda) {
-            let nombre = celda.innerText.toLowerCase();
+            let nombre = normalizarTextoBusqueda(celda.innerText);
             f.style.display = (filtro === '' || nombre.includes(filtro)) ? '' : 'none';
         }
     });
 }
 
 function filtrarListaTrabajadoresTexto(texto) {
-    let filtro = texto.toLowerCase().trim();
+    let filtro = normalizarTextoBusqueda(texto).trim();
     let filas = document.querySelectorAll('#tbodyListaTrabajadores tr');
     filas.forEach(f => {
-        let nombre = (f.getAttribute('data-nombre') || '').toLowerCase();
+        let nombre = normalizarTextoBusqueda(f.getAttribute('data-nombre') || '');
         f.style.display = (filtro === '' || nombre.includes(filtro)) ? '' : 'none';
     });
 }

@@ -128,6 +128,9 @@
 
     <!-- Acciones Principales -->
     <div class="flex items-center gap-2">
+      <button id="btnSaveCadNow" type="button" onclick="guardarTodoCadInmediato(true)" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white flex items-center gap-1.5 transition shadow" title="Guardar todos los cambios del plano ahora">
+        <i class="fa-solid fa-floppy-disk"></i> Guardar
+      </button>
       <button id="btnAddFloor" class="px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white flex items-center gap-1.5 transition shadow" title="Agregar piso de la UT">
         <i class="fa-solid fa-layer-group"></i> + Piso
       </button>
@@ -603,16 +606,22 @@
         <div>
           <label class="block text-[11px] font-semibold text-slate-300 mb-1">Tipo de Bien / Icono *</label>
           <select id="newAssetType" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 focus:outline-none focus:border-blue-500">
-            <option value="pc">🖥️ Unidad Central de Proceso / CPU / PC</option>
-            <option value="monitor">🖥️ Monitor Plano</option>
-            <option value="teclado">⌨️ Teclado / Keyboard</option>
+            <option value="pc">🖥️ Unidad Central de Proceso / CPU (Torre)</option>
+            <option value="monitor">🖵 Monitor Plano / LED</option>
             <option value="laptop">💻 Laptop / Computadora Portátil</option>
+            <option value="teclado">⌨️ Teclado / Keyboard</option>
             <option value="impresora">🖨️ Impresora / Multifuncional</option>
-            <option value="escritorio">🪑 Escritorio / Mesa de Melamina</option>
-            <option value="silla">🪑 Silla Giratoria / Silla Fija</option>
-            <option value="archivador">🗄️ Estante / Archivador Metálico</option>
+            <option value="scanner">📠 Scanner / Capturador de Imagen</option>
             <option value="switch">🔀 Switch / Enrutador / Rack</option>
+            <option value="telefono">☎️ Teléfono / VoIP</option>
+            <option value="televisor">📺 Televisor LED</option>
+            <option value="camara">📷 Videocámara / Videoconferencia</option>
             <option value="proyector">📽️ Proyector Multimedia</option>
+            <option value="disco">💾 Disco Duro Externo / Almacenamiento</option>
+            <option value="lectora">💳 Lectora de Tarjeta Inteligente</option>
+            <option value="escritorio">🪑 Escritorio / Mesa de Melamina</option>
+            <option value="silla">💺 Silla Giratoria / Silla Fija</option>
+            <option value="archivador">🗄️ Estante / Archivador Metálico</option>
             <option value="otro">📦 Otro Bien Mueble</option>
           </select>
         </div>
@@ -789,20 +798,52 @@
       northLabel: "NORTE"
     };
 
-    // Configuración visual por tipo de bien mueble
+    // Configuración visual por tipo de bien con iconos SVG diferenciados de hardware y mobiliario
     const ASSET_TYPES = {
-      'pc': { label: 'CPU / PC', icon: 'fa-desktop', color: 'text-blue-400', bg: 'bg-blue-600/20', border: 'border-blue-500' },
-      'monitor': { label: 'Monitor', icon: 'fa-tv', color: 'text-sky-400', bg: 'bg-sky-600/20', border: 'border-sky-500' },
-      'teclado': { label: 'Teclado', icon: 'fa-keyboard', color: 'text-indigo-400', bg: 'bg-indigo-600/20', border: 'border-indigo-500' },
-      'laptop': { label: 'Laptop', icon: 'fa-laptop', color: 'text-cyan-400', bg: 'bg-cyan-600/20', border: 'border-cyan-500' },
-      'impresora': { label: 'Impresora', icon: 'fa-print', color: 'text-amber-400', bg: 'bg-amber-600/20', border: 'border-amber-500' },
-      'escritorio': { label: 'Escritorio', icon: 'fa-table', color: 'text-emerald-400', bg: 'bg-emerald-600/20', border: 'border-emerald-500' },
-      'silla': { label: 'Silla', icon: 'fa-chair', color: 'text-teal-400', bg: 'bg-teal-600/20', border: 'border-teal-500' },
-      'archivador': { label: 'Archivador', icon: 'fa-boxes-stacked', color: 'text-purple-400', bg: 'bg-purple-600/20', border: 'border-purple-500' },
-      'switch': { label: 'Switch/Red', icon: 'fa-server', color: 'text-rose-400', bg: 'bg-rose-600/20', border: 'border-rose-500' },
-      'proyector': { label: 'Proyector', icon: 'fa-video', color: 'text-yellow-400', bg: 'bg-yellow-600/20', border: 'border-yellow-500' },
-      'otro': { label: 'Bien Mueble', icon: 'fa-cube', color: 'text-slate-400', bg: 'bg-slate-700/20', border: 'border-slate-500' }
+      'pc': { label: 'CPU (Torre)', color: 'text-blue-400', bg: 'bg-blue-600/20', border: 'border-blue-500' },
+      'monitor': { label: 'Monitor', color: 'text-sky-300', bg: 'bg-sky-600/20', border: 'border-sky-400' },
+      'laptop': { label: 'Laptop', color: 'text-cyan-300', bg: 'bg-cyan-600/20', border: 'border-cyan-400' },
+      'teclado': { label: 'Teclado', color: 'text-indigo-300', bg: 'bg-indigo-600/20', border: 'border-indigo-400' },
+      'impresora': { label: 'Impresora', color: 'text-amber-300', bg: 'bg-amber-600/20', border: 'border-amber-400' },
+      'scanner': { label: 'Scanner', color: 'text-orange-300', bg: 'bg-orange-600/20', border: 'border-orange-400' },
+      'switch': { label: 'Switch Red', color: 'text-rose-300', bg: 'bg-rose-600/20', border: 'border-rose-400' },
+      'telefono': { label: 'Teléfono / VoIP', color: 'text-teal-300', bg: 'bg-teal-600/20', border: 'border-teal-400' },
+      'televisor': { label: 'Televisor LED', color: 'text-purple-300', bg: 'bg-purple-600/20', border: 'border-purple-400' },
+      'camara': { label: 'Videocámara', color: 'text-fuchsia-300', bg: 'bg-fuchsia-600/20', border: 'border-fuchsia-400' },
+      'proyector': { label: 'Proyector', color: 'text-yellow-300', bg: 'bg-yellow-600/20', border: 'border-yellow-400' },
+      'disco': { label: 'Disco / Almac.', color: 'text-lime-300', bg: 'bg-lime-600/20', border: 'border-lime-400' },
+      'lectora': { label: 'Lectora Tarjeta', color: 'text-emerald-300', bg: 'bg-emerald-600/20', border: 'border-emerald-400' },
+      'escritorio': { label: 'Escritorio', color: 'text-emerald-400', bg: 'bg-emerald-700/20', border: 'border-emerald-500' },
+      'silla': { label: 'Silla', color: 'text-teal-400', bg: 'bg-teal-700/20', border: 'border-teal-500' },
+      'archivador': { label: 'Archivador', color: 'text-violet-300', bg: 'bg-violet-600/20', border: 'border-violet-400' },
+      'otro': { label: 'Bien Mueble', color: 'text-slate-300', bg: 'bg-slate-700/30', border: 'border-slate-500' }
     };
+
+    const ASSET_SVG_SHAPES = {
+      'pc': '<rect x="6" y="2" width="12" height="20" rx="2" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.15"/><line x1="9" y1="6" x2="15" y2="6" stroke="currentColor" stroke-width="1.6"/><line x1="9" y1="9" x2="15" y2="9" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="15" r="1.6" fill="currentColor"/><line x1="10" y1="19" x2="14" y2="19" stroke="currentColor" stroke-width="1.4"/>',
+      'monitor': '<rect x="2" y="3" width="20" height="13" rx="1.8" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.15"/><line x1="12" y1="16" x2="12" y2="20" stroke="currentColor" stroke-width="2"/><line x1="7" y1="20" x2="17" y2="20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+      'laptop': '<rect x="4" y="4" width="16" height="11" rx="1.5" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.15"/><path d="M2 17h20l-1.5 3h-17L2 17z" stroke="currentColor" stroke-width="1.6" fill="currentColor" fill-opacity="0.25"/>',
+      'teclado': '<rect x="2" y="6" width="20" height="12" rx="2" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.15"/><path d="M5 10h2M9 10h2M13 10h2M17 10h2M5 13h2M9 13h6M17 13h2M7 16h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
+      'impresora': '<path d="M6 8V3h12v5" stroke="currentColor" stroke-width="1.7"/><rect x="3" y="8" width="18" height="9" rx="2" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.15"/><path d="M7 14h10v7H7z" stroke="currentColor" stroke-width="1.6" fill="currentColor" fill-opacity="0.2"/><circle cx="17.5" cy="11" r="1" fill="currentColor"/>',
+      'scanner': '<rect x="3" y="10" width="18" height="8" rx="1.5" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.15"/><path d="M4 10l14-5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="14" x2="18" y2="14" stroke="currentColor" stroke-width="1.5"/>',
+      'switch': '<rect x="2" y="7" width="20" height="10" rx="1.8" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.18"/><circle cx="5.5" cy="11" r="1" fill="currentColor"/><circle cx="8.5" cy="11" r="1" fill="currentColor"/><circle cx="11.5" cy="11" r="1" fill="currentColor"/><circle cx="14.5" cy="11" r="1" fill="currentColor"/><rect x="17" y="10" width="3" height="4" rx="0.5" fill="currentColor"/>',
+      'telefono': '<path d="M5 5c0-1 1-2 2-2h10c1 0 2 1 2 2v3l-3 1-1-2H9l-1 2-3-1V5z" stroke="currentColor" stroke-width="1.6" fill="currentColor" fill-opacity="0.2"/><rect x="6" y="10" width="12" height="10" rx="1.8" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.12"/><path d="M9 13h2M13 13h2M9 16h2M13 16h2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
+      'televisor': '<rect x="2" y="4" width="20" height="14" rx="1.5" stroke="currentColor" stroke-width="2" fill="currentColor" fill-opacity="0.18"/><line x1="8" y1="20" x2="16" y2="20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M9 4l3-2 3 2" stroke="currentColor" stroke-width="1.4"/>',
+      'camara': '<circle cx="12" cy="10" r="6" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.15"/><circle cx="12" cy="10" r="2.3" fill="currentColor"/><path d="M7 19h10l-2-3H9l-2 3z" stroke="currentColor" stroke-width="1.6"/>',
+      'proyector': '<rect x="2" y="8" width="20" height="9" rx="2" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.15"/><circle cx="15.5" cy="12.5" r="2.8" stroke="currentColor" stroke-width="1.7"/><line x1="5" y1="11" x2="9" y2="11" stroke="currentColor" stroke-width="1.5"/><line x1="5" y1="14" x2="9" y2="14" stroke="currentColor" stroke-width="1.5"/>',
+      'disco': '<rect x="5" y="3" width="14" height="18" rx="2.5" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.15"/><circle cx="12" cy="10" r="3" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="17" r="1.2" fill="currentColor"/>',
+      'lectora': '<rect x="4" y="4" width="16" height="11" rx="2" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.15"/><rect x="7" y="13" width="10" height="8" rx="1" stroke="currentColor" stroke-width="1.6" fill="currentColor" fill-opacity="0.28"/>',
+      'escritorio': '<rect x="2" y="6" width="20" height="3.5" rx="1" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.2"/><line x1="4" y1="9.5" x2="4" y2="20" stroke="currentColor" stroke-width="2"/><line x1="20" y1="9.5" x2="20" y2="20" stroke="currentColor" stroke-width="2"/><rect x="14" y="9.5" width="5" height="6" stroke="currentColor" stroke-width="1.4"/>',
+      'silla': '<path d="M7 4h10v8H7z" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.18"/><path d="M5 12h14v3H5z" stroke="currentColor" stroke-width="1.7"/><line x1="12" y1="15" x2="12" y2="20" stroke="currentColor" stroke-width="2"/><line x1="7" y1="20" x2="17" y2="20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+      'archivador': '<rect x="5" y="2" width="14" height="20" rx="1.5" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.15"/><line x1="5" y1="9" x2="19" y2="9" stroke="currentColor" stroke-width="1.6"/><line x1="5" y1="15.5" x2="19" y2="15.5" stroke="currentColor" stroke-width="1.6"/><line x1="10" y1="5.5" x2="14" y2="5.5" stroke="currentColor" stroke-width="1.6"/><line x1="10" y1="12" x2="14" y2="12" stroke="currentColor" stroke-width="1.6"/><line x1="10" y1="18.5" x2="14" y2="18.5" stroke="currentColor" stroke-width="1.6"/>',
+      'otro': '<path d="M12 2l8 4.5v11L12 22l-8-4.5v-11L12 2z" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.15"/><path d="M12 22V11M12 11l8-4.5M12 11L4 6.5" stroke="currentColor" stroke-width="1.5"/>'
+    };
+
+    function getAssetIconHtml(typeKey, sizeClass = 'w-6 h-6') {
+      const typeInfo = ASSET_TYPES[typeKey] || ASSET_TYPES['otro'];
+      const shapes = ASSET_SVG_SHAPES[typeKey] || ASSET_SVG_SHAPES['otro'];
+      return `<svg viewBox="0 0 24 24" fill="none" class="${sizeClass} ${typeInfo.color}" aria-hidden="true">${shapes}</svg>`;
+    }
 
     // --- BASE DE DATOS INICIAL CON BIENES DE UT APURIMAC (INCLUYENDO A SANDRA AMPUERO Y EQUIPO) ---
     function getDefaultAssetsDatabase() {
@@ -961,8 +1002,29 @@
       }
     }
 
+    async function guardarTodoCadInmediato(mostrarAviso = false) {
+      if (!CAN_EDIT) return true;
+      try {
+        await _guardarViaEstadoCompleto(s => {
+          s.assets = STATE.assets;
+          s.rooms = STATE.rooms;
+          s.floors = STATE.floors;
+          s.building = STATE.building;
+        });
+        if (typeof marcarCambiosSinGuardar === 'function') marcarCambiosSinGuardar(false);
+        if (mostrarAviso) showToast('Todos los cambios del plano fueron guardados.', 'success');
+        return true;
+      } catch (err) {
+        showToast(err.message || 'No se pudieron guardar los cambios.', 'error');
+        return false;
+      }
+    }
+
+    window.sisgemosiGuardarCambios = () => guardarTodoCadInmediato(true);
+
     function saveAppState() {
       if (!CAN_EDIT || saveBlocked) return;
+      if (typeof marcarCambiosSinGuardar === 'function') marcarCambiosSinGuardar(true);
       clearTimeout(saveTimer);
       saveTimer = setTimeout(() => {
         const snapshot = JSON.stringify({
@@ -983,6 +1045,7 @@
             body: JSON.stringify({ ...JSON.parse(snapshot), version: STATE_VERSION })
           });
           STATE_VERSION = result.version;
+          if (typeof marcarCambiosSinGuardar === 'function') marcarCambiosSinGuardar(false);
           const assetIds = result.asset_ids || {};
           const savedAssets = new Map(snapshotAssets.map(asset => [asset.id, asset]));
           STATE.assets.forEach(asset => {
@@ -1004,10 +1067,9 @@
           renderWorkerAssets();
           renderFloorTabs();
         }).catch(error => {
-          saveBlocked = true;
           console.error('Error guardando bienes patrimoniales:', error);
           showToast(
-            error.message || 'No se pudieron guardar los cambios. Recargue la página antes de continuar.',
+            error.message || 'No se pudieron guardar los cambios. Intente nuevamente.',
             'error'
           );
         });
@@ -1143,10 +1205,11 @@
           showToast('La etiqueta es obligatoria y admite hasta 120 caracteres.', 'error');
           return;
         }
+        if (!confirm(`¿Confirmas agregar el Piso ${number} ("${normalizedLabel}") y guardarlo en el sistema?`)) return;
         STATE.floors.push({ number, label: normalizedLabel });
         STATE.floors.sort((first, second) => first.number - second.number);
         STATE.rooms[number] = STATE.rooms[number] || [];
-        saveAppState();
+        guardarPisosDirecto();
         renderFloorTabs();
         switchFloor(number);
       });
@@ -1209,6 +1272,110 @@
       });
     }
 
+    async function _leerJsonSeguro(res) {
+      const raw = await res.text();
+      try {
+        return JSON.parse(raw);
+      } catch (_) {
+        if (res.status === 404) {
+          throw Object.assign(new Error('HTTP 404'), { status: 404 });
+        }
+        throw new Error(`Error del servidor (HTTP ${res.status}). Si acabas de actualizar el sistema, reinicia ejecutar_servidor.bat o vuelve a iniciar sesión.`);
+      }
+    }
+
+    async function _guardarViaEstadoCompleto(mutador) {
+      const getRes = await fetch('/api/bienes-patrimoniales/estado');
+      const getData = await _leerJsonSeguro(getRes);
+      if (!getRes.ok || !getData.state) {
+        throw new Error(getData.error || 'No se pudo leer el estado actual del plano.');
+      }
+      const nextState = { ...getData.state };
+      mutador(nextState);
+      const postRes = await fetch('/api/bienes-patrimoniales/estado', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRFToken': CSRF_TOKEN
+        },
+        body: JSON.stringify({
+          assets: nextState.assets,
+          rooms: nextState.rooms,
+          floors: nextState.floors,
+          building: nextState.building,
+          version: getData.version
+        })
+      });
+      const postData = await _leerJsonSeguro(postRes);
+      if (!postRes.ok) {
+        throw new Error(postData.error || 'No se pudo guardar en el plano.');
+      }
+      STATE_VERSION = postData.version;
+      return postData;
+    }
+
+    async function guardarPisosDirecto() {
+      try {
+        const res = await fetch('/api/bienes-patrimoniales/pisos', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRFToken': CSRF_TOKEN
+          },
+          body: JSON.stringify({ floors: STATE.floors })
+        });
+        const data = await _leerJsonSeguro(res);
+        if (!res.ok) throw new Error(data.error || 'No se pudieron guardar los pisos.');
+        if (data.version) STATE_VERSION = data.version;
+        showToast('Cambios de pisos guardados correctamente.', 'success');
+      } catch (error) {
+        if (error && error.status === 404) {
+          try {
+            await _guardarViaEstadoCompleto(s => { s.floors = STATE.floors; });
+            showToast('Cambios de pisos guardados correctamente.', 'success');
+            return;
+          } catch (fallbackErr) {
+            alert(fallbackErr.message || 'No se pudo guardar el piso.');
+            showToast(fallbackErr.message || 'No se pudo guardar el piso.', 'error');
+            return;
+          }
+        }
+        alert(error.message || 'No se pudo guardar el piso.');
+        showToast(error.message || 'No se pudo guardar el piso.', 'error');
+      }
+    }
+
+    async function guardarAmbientesDirecto(mensajeExito = 'Ambiente(s) guardado(s) correctamente en la base de datos.') {
+      try {
+        const res = await fetch('/api/bienes-patrimoniales/ambientes', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRFToken': CSRF_TOKEN
+          },
+          body: JSON.stringify({ rooms: STATE.rooms })
+        });
+        const data = await _leerJsonSeguro(res);
+        if (!res.ok) throw new Error(data.error || 'No se pudieron guardar los ambientes.');
+        if (data.version) STATE_VERSION = data.version;
+        showToast(mensajeExito, 'success');
+      } catch (error) {
+        if (error && error.status === 404) {
+          try {
+            await _guardarViaEstadoCompleto(s => { s.rooms = STATE.rooms; });
+            showToast(mensajeExito, 'success');
+            return;
+          } catch (fallbackErr) {
+            alert(fallbackErr.message || 'Error al guardar los ambientes.');
+            showToast(fallbackErr.message || 'Error al guardar los ambientes.', 'error');
+            return;
+          }
+        }
+        alert(error.message || 'Error al guardar los ambientes.');
+        showToast(error.message || 'Error al guardar los ambientes.', 'error');
+      }
+    }
+
     function editFloorLabel(number) {
       if (!CAN_EDIT) {
         showToast('No tiene permiso para editar las etiquetas de los pisos.', 'error');
@@ -1223,8 +1390,9 @@
         showToast('La etiqueta es obligatoria y admite hasta 120 caracteres.', 'error');
         return;
       }
+      if (!confirm(`¿Confirmas guardar el cambio de nombre del Piso ${floor.number} a "${normalizedLabel}"?`)) return;
       floor.label = normalizedLabel;
-      saveAppState();
+      guardarPisosDirecto();
       renderFloorTabs();
     }
 
@@ -1377,7 +1545,7 @@
         <div class="flex items-start justify-between gap-2 mb-1.5">
           <div class="flex items-center gap-2">
             <div class="w-7 h-7 rounded ${typeInfo.bg} ${typeInfo.color} flex items-center justify-center shrink-0 text-xs">
-              <i class="fa-solid ${typeInfo.icon}"></i>
+              ${getAssetIconHtml(asset.type, 'w-5 h-5')}
             </div>
             <div>
               <p class="font-bold text-slate-200 line-clamp-1 leading-tight" title="${escapeHtml(asset.title)}">${escapeHtml(asset.title)}</p>
@@ -1632,10 +1800,11 @@
 
       el.innerHTML = `
         <div class="relative flex items-center justify-center">
-          <i class="fa-solid ${typeInfo.icon} text-base ${typeInfo.color}"></i>
+          ${getAssetIconHtml(asset.type, 'w-7 h-7')}
           <span class="absolute -top-1 -right-1 w-2 h-2 rounded-full ${statusDot} border border-slate-900"></span>
         </div>
-        <div class="mt-1 text-[8px] font-mono font-bold bg-slate-950/90 text-yellow-300 px-1 rounded border border-slate-800 text-center truncate max-w-[85px]">
+        <div class="mt-0.5 text-[7px] uppercase tracking-wide text-slate-300 font-semibold leading-none">${escapeHtml(typeInfo.label)}</div>
+        <div class="mt-0.5 text-[8px] font-mono font-bold bg-slate-950/90 text-yellow-300 px-1 rounded border border-slate-800 text-center truncate max-w-[85px]">
           ${escapeHtml(asset.code ? asset.code.slice(-6) : 'S/C')}
         </div>
       `;
@@ -1663,7 +1832,7 @@
       const panel = document.getElementById('inspectorPanel');
       const typeInfo = ASSET_TYPES[asset.type] || ASSET_TYPES['otro'];
 
-      document.getElementById('inspectorTypeIcon').innerHTML = `<i class="fa-solid ${typeInfo.icon} ${typeInfo.color}"></i>`;
+      document.getElementById('inspectorTypeIcon').innerHTML = getAssetIconHtml(asset.type, 'w-6 h-6');
       document.getElementById('inspectorHeaderTitle').textContent = asset.title || 'Detalle del Bien';
       document.getElementById('inspectorSubTitle').textContent = `UT Apurímac | Piso ${asset.floor}`;
 
@@ -1784,10 +1953,10 @@
         });
       }
 
-      saveAppState();
+      if (!confirm(`¿Confirmas guardar los cambios del ambiente "${newName}" en el Piso ${STATE.currentFloor}?`)) return;
+      guardarAmbientesDirecto(`Ambiente '${newName}' guardado exitosamente.`);
       renderScene();
       renderWorkerAssets();
-      showToast(`Ambiente '${newName}' guardado exitosamente`);
     }
 
     function deleteRoomById(roomId) {
@@ -1800,9 +1969,8 @@
         if (STATE.selectedRoomId === roomId) {
           closeRoomInspector();
         }
-        saveAppState();
+        guardarAmbientesDirecto(`Ambiente '${room.name}' eliminado.`);
         renderScene();
-        showToast(`Ambiente '${room.name}' eliminado`);
       }
     }
 
@@ -1964,11 +2132,16 @@
         }
       }
 
+      const wasRoomDrag = STATE.draggingType === 'room';
       STATE.draggingItem = null;
       STATE.draggingType = null;
       window.removeEventListener('mousemove', onDragMove);
       window.removeEventListener('mouseup', onDragEnd);
-      saveAppState();
+      if (wasRoomDrag) {
+        guardarAmbientesDirecto('Posición del ambiente guardada.');
+      } else {
+        saveAppState();
+      }
     }
 
     function startResizeRoom(e, room) {
@@ -2010,7 +2183,7 @@
       STATE.resizingRoom = null;
       window.removeEventListener('mousemove', onResizeMove);
       window.removeEventListener('mouseup', onResizeEnd);
-      saveAppState();
+      guardarAmbientesDirecto('Tamaño del ambiente guardado.');
       renderScene();
     }
 
@@ -2143,8 +2316,10 @@
           color: color
         };
 
+        if (!confirm(`¿Confirmas crear el ambiente "${name}" en el Piso ${floor} y guardarlo en el sistema?`)) return;
+
         STATE.rooms[floor].push(newRoom);
-        saveAppState();
+        guardarAmbientesDirecto(`Ambiente "${name}" guardado en el Piso ${floor}.`);
         roomModal.classList.add('hidden');
 
         if (STATE.currentFloor !== floor) {
@@ -2314,7 +2489,7 @@
       const clearBtn = document.getElementById('clearSearchBtn');
 
       input.addEventListener('input', () => {
-        const query = input.value.trim().toLowerCase();
+        const query = normalizarTextoBusqueda(input.value).trim();
         if (query.length < 2) {
           resultsBox.classList.add('hidden');
           clearBtn.classList.add('hidden');
@@ -2323,11 +2498,11 @@
 
         clearBtn.classList.remove('hidden');
         const matches = STATE.assets.filter(a => {
-          return (a.code || '').toLowerCase().includes(query) ||
-                 (a.title || '').toLowerCase().includes(query) ||
-                 (a.user || '').toLowerCase().includes(query) ||
-                 (a.serial || '').toLowerCase().includes(query) ||
-                 (a.brand || '').toLowerCase().includes(query);
+          return normalizarTextoBusqueda(a.code).includes(query) ||
+                 normalizarTextoBusqueda(a.title).includes(query) ||
+                 normalizarTextoBusqueda(a.user).includes(query) ||
+                 normalizarTextoBusqueda(a.serial).includes(query) ||
+                 normalizarTextoBusqueda(a.brand).includes(query);
         });
 
         resultsBox.innerHTML = '';
@@ -2403,7 +2578,7 @@
     function renderInventoryTable() {
       const floorFilter = document.getElementById('modalFloorFilter').value;
       const placedFilter = document.getElementById('modalPlacedFilter').value;
-      const searchText = document.getElementById('modalSearchFilter').value.trim().toLowerCase();
+      const searchText = normalizarTextoBusqueda(document.getElementById('modalSearchFilter').value).trim();
       const tbody = document.getElementById('inventoryTableBody');
 
       tbody.innerHTML = '';
@@ -2413,7 +2588,7 @@
         if (placedFilter === 'placed' && !a.placed) return false;
         if (placedFilter === 'unplaced' && a.placed) return false;
         if (searchText) {
-          const combined = `${a.code} ${a.title} ${a.user} ${a.serial} ${a.brand}`.toLowerCase();
+          const combined = normalizarTextoBusqueda(`${a.code} ${a.title} ${a.user} ${a.serial} ${a.brand}`);
           if (!combined.includes(searchText)) return false;
         }
         return true;

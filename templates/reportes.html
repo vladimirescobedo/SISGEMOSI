@@ -286,12 +286,12 @@
 var ordenReporte = {};
 
 function filtrarTablaReporte() {
-    let txt = document.getElementById('buscadorReporte').value.toLowerCase().trim();
+    let txt = normalizarTextoBusqueda(document.getElementById('buscadorReporte').value).trim();
     let filas = document.querySelectorAll('#tbodyReportes tr');
 
     filas.forEach(f => {
         if (f.id === 'filaSinReportes') return;
-        let textoTotal = f.innerText.toLowerCase();
+        let textoTotal = normalizarTextoBusqueda(f.innerText);
         f.style.display = (txt === '' || textoTotal.includes(txt)) ? '' : 'none';
     });
 }

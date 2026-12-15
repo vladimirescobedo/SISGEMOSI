@@ -312,10 +312,10 @@
 
 <script>
 document.getElementById('buscador').addEventListener('keyup', function() {
-    let filtro = this.value.toLowerCase();
+    let filtro = normalizarTextoBusqueda(this.value).trim();
     let filas = document.querySelectorAll('#tablaEquipos tbody tr');
     filas.forEach(function(fila) {
-        let texto = fila.textContent.toLowerCase();
+        let texto = normalizarTextoBusqueda(fila.textContent);
         fila.style.display = texto.includes(filtro) ? '' : 'none';
     });
 });

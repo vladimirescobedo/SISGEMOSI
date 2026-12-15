@@ -37,6 +37,7 @@ from werkzeug.security import generate_password_hash
 
 import re
 import sqlite3
+import unicodedata
 
 
 def normalizar_numero_celular(numero):
@@ -360,6 +361,12 @@ def ensure_biblioteca_validation_schema(conn):
 # FUNCIONES DE CONEXIÓN A BASE DE DATOS
 # ════════════════════════════════════════════════════════════
 
+def normalizar_texto_busqueda(valor):
+    """Normaliza texto en minúsculas y sin tildes/diacríticos para búsquedas en SQLite."""
+    texto = unicodedata.normalize("NFKD", str(valor or ""))
+    return "".join(ch for ch in texto if not unicodedata.combining(ch)).lower()
+
+
 def get_db():
     """Abre y retorna una conexión a la base de datos PRINCIPAL (sistema_prestamos.db).
     
@@ -379,6 +386,7 @@ def get_db():
     """
     conn = sqlite3.connect("sistema_prestamos.db", timeout=15)
     conn.row_factory = sqlite3.Row
+    conn.create_function("NORMALIZAR_BUSQUEDA", 1, normalizar_texto_busqueda)
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.execute("PRAGMA journal_mode = WAL;")
     conn.execute("PRAGMA busy_timeout = 15000;")
@@ -398,6 +406,7 @@ def get_biblioteca_db():
     """
     conn = sqlite3.connect("biblioteca_pae.db", timeout=15)
     conn.row_factory = sqlite3.Row
+    conn.create_function("NORMALIZAR_BUSQUEDA", 1, normalizar_texto_busqueda)
     conn.execute("PRAGMA busy_timeout=15000;")
     return conn
 
@@ -1016,6 +1025,364 @@ def _migrar_tipo_submodulo(conn):
         conn.execute("PRAGMA foreign_keys = ON")
 
 
+def ensure_network_inventory_schema(conn):
+    """Crea las tablas del módulo de monitoreo e inventario de red local."""
+    cursor = conn.cursor()
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS dispositivos_red (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        mac_address TEXT DEFAULT '',
+        ip_address TEXT NOT NULL,
+        hostname TEXT DEFAULT 'Sin nombre',
+        vendor TEXT DEFAULT 'Red Local',
+        device_type TEXT NOT NULL DEFAULT 'Por revisar',
+        trabajador_id INTEGER,
+        observaciones TEXT DEFAULT '',
+        last_status TEXT DEFAULT 'up',
+        last_latency_ms REAL,
+        last_packet_loss INTEGER DEFAULT 0,
+        last_health TEXT DEFAULT 'ok',
+        last_seen_at TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (trabajador_id) REFERENCES trabajadores(id) ON DELETE SET NULL
+    )
+    """)
+    cursor.execute("""
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_dispositivos_red_mac_unica
+    ON dispositivos_red(mac_address)
+    WHERE mac_address IS NOT NULL AND mac_address != ''
+    """)
+    cursor.execute("""
+    CREATE INDEX IF NOT EXISTS idx_dispositivos_red_ip
+    ON dispositivos_red(ip_address)
+    """)
+    cursor.execute("""
+    CREATE INDEX IF NOT EXISTS idx_dispositivos_red_trabajador
+    ON dispositivos_red(trabajador_id)
+    """)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS pruebas_velocidad_red (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        download_mbps REAL NOT NULL,
+        upload_mbps REAL NOT NULL,
+        ping_internet_ms REAL,
+        ping_local_ms REAL,
+        provider TEXT DEFAULT 'Cloudflare',
+        fecha_prueba TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+    """)
+
+    # Triggers de integridad y auditoría temporal para dispositivos_red
+    cursor.execute("""
+    CREATE TRIGGER IF NOT EXISTS validar_dispositivos_red_insert
+    BEFORE INSERT ON dispositivos_red
+    FOR EACH ROW
+    BEGIN
+        SELECT RAISE(ABORT, 'La dirección IP del dispositivo de red es obligatoria.')
+        WHERE TRIM(COALESCE(NEW.ip_address, '')) = '';
+
+        SELECT RAISE(ABORT, 'Tipo de dispositivo de red no válido.')
+        WHERE NEW.device_type NOT IN (
+            'Laptop', 'Celular', 'PC', 'Tablet',
+            'Impresora', 'Router / AP', 'Otro', 'Por revisar'
+        );
+
+        SELECT RAISE(ABORT, 'Estado de salud de red no válido.')
+        WHERE COALESCE(NEW.last_health, 'ok') NOT IN ('ok', 'warning', 'critical', 'firewall');
+    END;
+    """)
+
+    cursor.execute("""
+    CREATE TRIGGER IF NOT EXISTS validar_dispositivos_red_update
+    BEFORE UPDATE ON dispositivos_red
+    FOR EACH ROW
+    BEGIN
+        SELECT RAISE(ABORT, 'La dirección IP del dispositivo de red es obligatoria.')
+        WHERE TRIM(COALESCE(NEW.ip_address, '')) = '';
+
+        SELECT RAISE(ABORT, 'Tipo de dispositivo de red no válido.')
+        WHERE NEW.device_type NOT IN (
+            'Laptop', 'Celular', 'PC', 'Tablet',
+            'Impresora', 'Router / AP', 'Otro', 'Por revisar'
+        );
+
+        SELECT RAISE(ABORT, 'Estado de salud de red no válido.')
+        WHERE COALESCE(NEW.last_health, 'ok') NOT IN ('ok', 'warning', 'critical', 'firewall');
+    END;
+    """)
+
+    cursor.execute("""
+    CREATE TRIGGER IF NOT EXISTS trg_dispositivos_red_updated_at
+    AFTER UPDATE ON dispositivos_red
+    FOR EACH ROW
+    WHEN NEW.updated_at IS OLD.updated_at
+    BEGIN
+        UPDATE dispositivos_red
+        SET updated_at = CURRENT_TIMESTAMP
+        WHERE id = NEW.id;
+    END;
+    """)
+
+    # Vista consolidada de dispositivos de red con datos del trabajador asignado
+    cursor.execute("""
+    CREATE VIEW IF NOT EXISTS vw_dispositivos_red_detalle AS
+    SELECT
+        d.id,
+        d.mac_address,
+        d.ip_address,
+        d.hostname,
+        d.vendor,
+        d.device_type,
+        d.trabajador_id,
+        COALESCE(
+            NULLIF(TRIM(COALESCE(t.apellido_paterno, '') || ' ' || COALESCE(t.apellido_materno, '') || ', ' || COALESCE(t.nombres, '')), ','),
+            'Sin asignar'
+        ) AS trabajador_nombre,
+        COALESCE(t.dni, '-') AS trabajador_dni,
+        COALESCE(t.cargo, '-') AS trabajador_cargo,
+        d.observaciones,
+        d.last_status,
+        d.last_latency_ms,
+        d.last_packet_loss,
+        d.last_health,
+        d.last_seen_at,
+        d.created_at,
+        d.updated_at
+    FROM dispositivos_red d
+    LEFT JOIN trabajadores t ON t.id = d.trabajador_id;
+    """)
+
+
+def ensure_analista_documental_schema(conn):
+    """Crea las tablas, índices y triggers del módulo Analista Documental.
+
+    Persiste el texto y análisis de Gemini de los PDFs detectados en la carpeta
+    temporal (TEMP), evitando pérdida de información cuando los archivos son
+    eliminados del disco.
+    """
+    cursor = conn.cursor()
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS analista_documentos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sha256 TEXT NOT NULL,
+        nombre_archivo TEXT NOT NULL,
+        ruta_origen TEXT NOT NULL,
+        tamano_bytes INTEGER DEFAULT 0,
+        tipo_documento TEXT NOT NULL DEFAULT 'DOCUMENTO',
+        numero_documento TEXT DEFAULT '',
+        fecha_documento TEXT DEFAULT '',
+        remitente TEXT DEFAULT '',
+        destinatario TEXT DEFAULT '',
+        asunto TEXT DEFAULT '',
+        referencia_encabezado TEXT DEFAULT '',
+        referencias_detectadas_json TEXT DEFAULT '[]',
+        que_informa TEXT DEFAULT '',
+        que_pide_solicita TEXT DEFAULT '',
+        tema_central TEXT DEFAULT '',
+        palabras_clave_json TEXT DEFAULT '[]',
+        resumen_gemini TEXT DEFAULT '',
+        texto_extraido TEXT DEFAULT '',
+        metodo_analisis TEXT DEFAULT 'LOCAL',
+        estado_archivo TEXT NOT NULL DEFAULT 'EN_TEMP',
+        usuario_id INTEGER,
+        analizado_el TEXT DEFAULT CURRENT_TIMESTAMP,
+        actualizado_el TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+    """)
+    cursor.execute("""
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_analista_doc_sha256
+    ON analista_documentos(sha256)
+    """)
+    cursor.execute("""
+    CREATE INDEX IF NOT EXISTS idx_analista_doc_numero
+    ON analista_documentos(numero_documento)
+    """)
+    cursor.execute("""
+    CREATE INDEX IF NOT EXISTS idx_analista_doc_estado
+    ON analista_documentos(estado_archivo)
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS analista_conexiones (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        origen_id INTEGER NOT NULL,
+        destino_id INTEGER NOT NULL,
+        tipo_conexion TEXT NOT NULL,
+        detalle TEXT DEFAULT '',
+        peso REAL DEFAULT 1.0,
+        creado_el TEXT DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (origen_id) REFERENCES analista_documentos(id) ON DELETE CASCADE,
+        FOREIGN KEY (destino_id) REFERENCES analista_documentos(id) ON DELETE CASCADE,
+        UNIQUE(origen_id, destino_id, tipo_conexion)
+    )
+    """)
+    cursor.execute("""
+    CREATE INDEX IF NOT EXISTS idx_analista_conexiones_origen
+    ON analista_conexiones(origen_id)
+    """)
+    cursor.execute("""
+    CREATE INDEX IF NOT EXISTS idx_analista_conexiones_destino
+    ON analista_conexiones(destino_id)
+    """)
+
+    cursor.execute("""
+    CREATE TRIGGER IF NOT EXISTS validar_analista_doc_insert
+    BEFORE INSERT ON analista_documentos
+    FOR EACH ROW
+    BEGIN
+        SELECT RAISE(ABORT, 'El hash SHA-256 del documento es obligatorio.')
+        WHERE TRIM(COALESCE(NEW.sha256, '')) = '';
+
+        SELECT RAISE(ABORT, 'El nombre de archivo del documento es obligatorio.')
+        WHERE TRIM(COALESCE(NEW.nombre_archivo, '')) = '';
+
+        SELECT RAISE(ABORT, 'Estado de archivo no válido en analista_documentos.')
+        WHERE NEW.estado_archivo NOT IN ('EN_TEMP', 'ARCHIVO_BORRADO_TEMP');
+    END;
+    """)
+
+    cursor.execute("""
+    CREATE TRIGGER IF NOT EXISTS validar_analista_doc_update
+    BEFORE UPDATE ON analista_documentos
+    FOR EACH ROW
+    BEGIN
+        SELECT RAISE(ABORT, 'El hash SHA-256 del documento es obligatorio.')
+        WHERE TRIM(COALESCE(NEW.sha256, '')) = '';
+
+        SELECT RAISE(ABORT, 'El nombre de archivo del documento es obligatorio.')
+        WHERE TRIM(COALESCE(NEW.nombre_archivo, '')) = '';
+
+        SELECT RAISE(ABORT, 'Estado de archivo no válido en analista_documentos.')
+        WHERE NEW.estado_archivo NOT IN ('EN_TEMP', 'ARCHIVO_BORRADO_TEMP');
+    END;
+    """)
+
+    cursor.execute("""
+    CREATE TRIGGER IF NOT EXISTS trg_analista_doc_updated_at
+    AFTER UPDATE ON analista_documentos
+    FOR EACH ROW
+    WHEN NEW.actualizado_el IS OLD.actualizado_el
+    BEGIN
+        UPDATE analista_documentos
+        SET actualizado_el = CURRENT_TIMESTAMP
+        WHERE id = NEW.id;
+    END;
+    """)
+
+
+def ensure_supervision_inventario_schema(conn):
+    """Crea la tabla, índices, triggers y vista del submódulo Supervisión de Inventario."""
+    cursor = conn.cursor()
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS supervision_inventario (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        equipo_id INTEGER NOT NULL UNIQUE,
+        categoria TEXT NOT NULL DEFAULT 'INFORMATICOS',
+        estado_existencia TEXT NOT NULL DEFAULT 'PENDIENTE',
+        piso INTEGER NOT NULL DEFAULT 1,
+        ambiente TEXT NOT NULL DEFAULT '',
+        trabajador_id INTEGER,
+        estado_conservacion TEXT NOT NULL DEFAULT 'BUENO',
+        observaciones TEXT DEFAULT '',
+        supervisado_por INTEGER,
+        fecha_supervision TEXT DEFAULT CURRENT_TIMESTAMP,
+        actualizado_el TEXT DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (equipo_id) REFERENCES equipos(id) ON DELETE CASCADE,
+        FOREIGN KEY (trabajador_id) REFERENCES trabajadores(id) ON DELETE SET NULL,
+        FOREIGN KEY (supervisado_por) REFERENCES usuarios_sistema(id) ON DELETE SET NULL
+    )
+    """)
+    cursor.execute("""
+    CREATE INDEX IF NOT EXISTS idx_supervision_categoria_estado
+    ON supervision_inventario(categoria, estado_existencia)
+    """)
+    cursor.execute("""
+    CREATE INDEX IF NOT EXISTS idx_supervision_piso
+    ON supervision_inventario(piso, ambiente)
+    """)
+    cursor.execute("""
+    CREATE INDEX IF NOT EXISTS idx_supervision_trabajador
+    ON supervision_inventario(trabajador_id)
+    """)
+
+    cursor.execute("""
+    CREATE TRIGGER IF NOT EXISTS validar_supervision_inventario_insert
+    BEFORE INSERT ON supervision_inventario
+    FOR EACH ROW
+    BEGIN
+        SELECT RAISE(ABORT, 'Estado de existencia no válido en supervisión.')
+        WHERE NEW.estado_existencia NOT IN ('PENDIENTE', 'SI EXISTE', 'NO EXISTE');
+
+        SELECT RAISE(ABORT, 'Estado de conservación no válido en supervisión.')
+        WHERE NEW.estado_conservacion NOT IN ('BUENO', 'REGULAR', 'MALO');
+
+        SELECT RAISE(ABORT, 'El piso debe ser mayor o igual a 1.')
+        WHERE NEW.piso < 1;
+    END;
+    """)
+
+    cursor.execute("""
+    CREATE TRIGGER IF NOT EXISTS validar_supervision_inventario_update
+    BEFORE UPDATE ON supervision_inventario
+    FOR EACH ROW
+    BEGIN
+        SELECT RAISE(ABORT, 'Estado de existencia no válido en supervisión.')
+        WHERE NEW.estado_existencia NOT IN ('PENDIENTE', 'SI EXISTE', 'NO EXISTE');
+
+        SELECT RAISE(ABORT, 'Estado de conservación no válido en supervisión.')
+        WHERE NEW.estado_conservacion NOT IN ('BUENO', 'REGULAR', 'MALO');
+
+        SELECT RAISE(ABORT, 'El piso debe ser mayor o igual a 1.')
+        WHERE NEW.piso < 1;
+    END;
+    """)
+
+    cursor.execute("""
+    CREATE TRIGGER IF NOT EXISTS trg_supervision_inventario_updated_at
+    AFTER UPDATE ON supervision_inventario
+    FOR EACH ROW
+    WHEN NEW.actualizado_el IS OLD.actualizado_el
+    BEGIN
+        UPDATE supervision_inventario
+        SET actualizado_el = CURRENT_TIMESTAMP
+        WHERE id = NEW.id;
+    END;
+    """)
+
+    cursor.execute("""
+    CREATE VIEW IF NOT EXISTS vw_supervision_inventario_detalle AS
+    SELECT
+        e.id AS equipo_id,
+        e.categoria,
+        COALESCE(e.codigo_margesi, e.codigo_interno, '') AS codigo_margesi,
+        COALESCE(NULLIF(TRIM(e.descripcion), ''), e.tipo_equipo, 'SIN DENOMINACIÓN') AS denominacion,
+        COALESCE(e.marca, '') AS marca,
+        COALESCE(e.modelo, '') AS modelo,
+        COALESCE(NULLIF(TRIM(e.serie_medidas), ''), e.numero_serie, '') AS serie,
+        COALESCE(s.estado_existencia, 'PENDIENTE') AS estado_existencia,
+        COALESCE(s.piso, u.piso, 1) AS piso,
+        COALESCE(NULLIF(TRIM(s.ambiente), ''), u.ambiente, '') AS ambiente,
+        COALESCE(u.en_plano, 0) AS en_plano_cad,
+        COALESCE(s.trabajador_id, p.trabajador_id) AS trabajador_id,
+        COALESCE(
+            NULLIF(TRIM(COALESCE(t_sup.apellido_paterno, '') || ' ' || COALESCE(t_sup.apellido_materno, '') || ', ' || COALESCE(t_sup.nombres, '')), ','),
+            NULLIF(TRIM(COALESCE(t_pres.apellido_paterno, '') || ' ' || COALESCE(t_pres.apellido_materno, '') || ', ' || COALESCE(t_pres.nombres, '')), ','),
+            'Sin asignar'
+        ) AS responsable_nombre,
+        COALESCE(t_sup.cargo, t_pres.cargo, '-') AS responsable_cargo,
+        COALESCE(s.estado_conservacion, e.estado_conservacion, 'BUENO') AS estado_conservacion,
+        COALESCE(s.observaciones, e.observaciones, '') AS observaciones,
+        s.fecha_supervision
+    FROM equipos e
+    LEFT JOIN supervision_inventario s ON s.equipo_id = e.id
+    LEFT JOIN bienes_patrimoniales_ubicaciones u ON u.equipo_id = e.id
+    LEFT JOIN prestamos p ON p.equipo_id = e.id AND p.estado = 'ACTIVO'
+    LEFT JOIN trabajadores t_sup ON t_sup.id = s.trabajador_id
+    LEFT JOIN trabajadores t_pres ON t_pres.id = p.trabajador_id;
+    """)
+
+
 # ════════════════════════════════════════════════════════════
 # FUNCIÓN PRINCIPAL DE INICIALIZACIÓN DE LA BASE DE DATOS
 # ════════════════════════════════════════════════════════════
@@ -1116,7 +1483,7 @@ def init_db():
 
     # Normalizar números de celular para búsquedas consistentes
     trabajadores_con_celular = cursor.execute(
-        "SELECT id, celular_institucional FROM trabajadores"
+        "SELECT id, celular_institucional, activo FROM trabajadores"
     ).fetchall()
     celulares_normalizados = {}
     for trabajador in trabajadores_con_celular:
@@ -1128,12 +1495,31 @@ def init_db():
         if celular_normalizado:
             celulares_normalizados.setdefault(celular_normalizado, []).append(trabajador["id"])
 
-    # Crear índice único solo si no hay duplicados de celular
-    if all(len(ids) == 1 for ids in celulares_normalizados.values()):
+    # Los celulares solo deben ser únicos entre trabajadores activos.
+    # Se conserva el dato histórico de quienes ya no laboran.
+    indice_celular = cursor.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
+        ("idx_trabajadores_celular_unico",),
+    ).fetchone()
+    if indice_celular and "activo" not in (indice_celular["sql"] or "").lower():
+        cursor.execute("DROP INDEX idx_trabajadores_celular_unico")
+
+    celulares_activos = {}
+    for trabajador in trabajadores_con_celular:
+        if trabajador["activo"] == 1:
+            celular_normalizado = normalizar_numero_celular(
+                trabajador["celular_institucional"]
+            )
+            if celular_normalizado:
+                celulares_activos.setdefault(celular_normalizado, []).append(
+                    trabajador["id"]
+                )
+
+    if all(len(ids) == 1 for ids in celulares_activos.values()):
         cursor.execute("""
             CREATE UNIQUE INDEX IF NOT EXISTS idx_trabajadores_celular_unico
             ON trabajadores(celular_institucional_normalizado)
-            WHERE celular_institucional_normalizado != ''
+            WHERE celular_institucional_normalizado != '' AND activo = 1
         """)
 
     # ── 3. TABLA DE CONTRATOS DE TRABAJADORES ──
@@ -1451,6 +1837,9 @@ def init_db():
     )
 
     ensure_bienes_patrimoniales_schema(conn)
+    ensure_network_inventory_schema(conn)
+    ensure_analista_documental_schema(conn)
+    ensure_supervision_inventario_schema(conn)
 
     ensure_input_validation_schema(conn)
     conn.commit()

@@ -36,7 +36,7 @@
     {% if usuario_tiene_permiso('biblioteca', 'modificar') %}<div class="col-lg-5">
         <div class="card border-0 shadow-sm h-100"><div class="card-body">
             <h5 class="fw-bold"><i class="bi bi-file-earmark-excel text-success me-2"></i>Cargar Excel</h5>
-            <p class="small text-muted mb-2">Acepta encabezados como <strong>nombre de la ponencia</strong> o <strong>nombre del evento</strong>, además de fecha, link y observación. Las filas repetidas se actualizan automáticamente.</p>
+            <p class="small text-muted mb-2">Archivo .xlsx con encabezados en la primera fila (el orden puede variar): <strong>NOMBRE DE EVENTO</strong> (también “Nombre de la ponencia”) y <strong>LINK</strong> (también URL o Enlace) son obligatorios. <strong>FECHA</strong> y Observaciones son opcionales; la fecha acepta AAAA-MM-DD, DD/MM/AAAA o una celda de fecha de Excel. La columna N° se ignora. Si el link ya existe, se actualiza ese registro.</p>
             <form action="/biblioteca/importar" method="post" enctype="multipart/form-data"><input type="file" name="archivo_biblioteca" class="form-control mb-2" accept=".xlsx" required><button class="btn btn-success w-100 fw-bold"><i class="bi bi-upload me-1"></i>Importar registros</button></form>
         </div></div>
     </div>{% endif %}
@@ -55,14 +55,160 @@
     {% for registro in registros %}<tr class="fila-biblioteca" data-busqueda="{{ (registro['fecha_publicacion'] or '') ~ ' ' ~ (registro['nombre_evento'] or '') ~ ' ' ~ (registro['link'] or '') ~ ' ' ~ (registro['observaciones'] or '') }}">
         <td class="text-nowrap">{{ registro['fecha_publicacion'] or '-' }}</td>
         <td><strong>{{ registro['nombre_evento'] }}</strong></td>
-        <td class="text-nowrap"><a href="{{ registro['link'] }}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-primary fw-bold"><i class="bi bi-box-arrow-up-right me-1"></i>Abrir contenido</a></td>
+        <td class="text-nowrap"><a href="{{ registro['link'] }}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-primary fw-bold" onclick="abrirContenidoBiblioteca(event, this)" data-titulo="{{ registro['nombre_evento'] }}"><i class="bi bi-play-circle me-1"></i>Abrir contenido</a></td>
         <td>{{ registro['observaciones'] or '-' }}</td>
-        <td class="no-print">{% if usuario_tiene_permiso('biblioteca', 'eliminar') %}<form action="/biblioteca/eliminar/{{ registro['id'] }}" method="post" onsubmit="return confirm('¿Eliminar este registro?')"><button class="btn btn-outline-danger btn-sm" title="Eliminar"><i class="bi bi-trash"></i></button></form>{% endif %}</td>
+        <td class="no-print">
+            <div class="d-flex gap-1 justify-content-end">
+                {% if usuario_tiene_permiso('biblioteca', 'modificar') %}
+                <button type="button" class="btn btn-outline-warning btn-sm" title="Editar"
+                    data-id="{{ registro['id'] }}"
+                    data-fecha="{{ registro['fecha_publicacion'] or '' }}"
+                    data-evento="{{ registro['nombre_evento'] or '' }}"
+                    data-link="{{ registro['link'] or '' }}"
+                    data-observaciones="{{ registro['observaciones'] or '' }}"
+                    onclick="abrirModalEditarBiblioteca(this)">
+                    <i class="bi bi-pencil-square"></i>
+                </button>
+                {% endif %}
+                {% if usuario_tiene_permiso('biblioteca', 'eliminar') %}
+                <form action="/biblioteca/eliminar/{{ registro['id'] }}" method="post" onsubmit="return confirm('¿Eliminar este registro?')">
+                    <button class="btn btn-outline-danger btn-sm" title="Eliminar"><i class="bi bi-trash"></i></button>
+                </form>
+                {% endif %}
+            </div>
+        </td>
     </tr>{% else %}<tr><td colspan="5" class="text-center text-muted py-5">No hay registros para mostrar.</td></tr>{% endfor %}
     </tbody>
 </table></div></div>
 {% if usuario_tiene_permiso('biblioteca', 'reportar') %}<div class="text-end mt-3 no-print"><a href="/biblioteca/exportar-excel{% if busqueda %}?q={{ busqueda|urlencode }}{% endif %}" class="btn btn-success fw-bold"><i class="bi bi-file-earmark-excel-fill me-1"></i>Exportar a Excel</a></div>{% endif %}
+
+<div class="modal fade" id="modalReproductorBiblioteca" tabindex="-1" aria-labelledby="tituloReproductorBiblioteca" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title fw-bold" id="tituloReproductorBiblioteca">Reproductor de contenido</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+            </div>
+            <div class="modal-body p-0 bg-dark">
+                <div id="contenedorReproductorBiblioteca" class="ratio ratio-16x9"></div>
+            </div>
+        </div>
+    </div>
+</div>
+
+{% if usuario_tiene_permiso('biblioteca', 'modificar') %}
+<div class="modal fade" id="modalEditarBiblioteca" tabindex="-1" aria-labelledby="tituloModalEditarBiblioteca" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <form id="formEditarBiblioteca" action="" method="post" class="modal-content">
+            <div class="modal-header bg-warning">
+                <h5 class="modal-title fw-bold" id="tituloModalEditarBiblioteca"><i class="bi bi-pencil-square me-2"></i>Editar registro</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body row g-3">
+                <div class="col-md-4">
+                    <label class="form-label small fw-bold">Fecha de grabación/publicación</label>
+                    <input type="date" name="fecha_publicacion" id="edit_biblioteca_fecha" class="form-control">
+                </div>
+                <div class="col-md-8">
+                    <label class="form-label small fw-bold">Nombre del evento *</label>
+                    <input type="text" name="nombre_evento" id="edit_biblioteca_evento" class="form-control" required>
+                </div>
+                <div class="col-md-7">
+                    <label class="form-label small fw-bold">Link *</label>
+                    <input type="url" name="link" id="edit_biblioteca_link" class="form-control" placeholder="https://..." required>
+                </div>
+                <div class="col-md-5">
+                    <label class="form-label small fw-bold">Observaciones</label>
+                    <input type="text" name="observaciones" id="edit_biblioteca_observaciones" class="form-control">
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                <button type="submit" class="btn btn-primary fw-bold"><i class="bi bi-save me-1"></i>Guardar cambios</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endif %}
+
 <script>
+function obtenerUrlReproductorBiblioteca(valor) {
+    let url;
+    try {
+        url = new URL(valor, window.location.href);
+    } catch (error) {
+        return null;
+    }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+
+    const host = url.hostname.toLowerCase();
+    if (host === 'drive.google.com') {
+        const enRuta = url.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+        const id = enRuta ? enRuta[1] : url.searchParams.get('id');
+        return id && /^[a-zA-Z0-9_-]+$/.test(id)
+            ? { tipo: 'iframe', url: `https://drive.google.com/file/d/${encodeURIComponent(id)}/preview` }
+            : null;
+    }
+    if (host === 'youtube.com' || host === 'www.youtube.com' || host === 'm.youtube.com' || host === 'youtu.be') {
+        const partes = url.pathname.split('/').filter(Boolean);
+        const id = host === 'youtu.be'
+            ? partes[0]
+            : url.searchParams.get('v') || (['embed', 'shorts', 'live'].includes(partes[0]) ? partes[1] : null);
+        return id && /^[a-zA-Z0-9_-]{11}$/.test(id)
+            ? { tipo: 'iframe', url: `https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}` }
+            : null;
+    }
+    if (/\.(mp4|webm|ogg)$/i.test(url.pathname)) {
+        return { tipo: 'video', url: url.href };
+    }
+    return null;
+}
+
+function abrirContenidoBiblioteca(evento, enlace) {
+    const contenido = obtenerUrlReproductorBiblioteca(enlace.href);
+    if (!contenido) return;
+
+    evento.preventDefault();
+    const contenedor = document.getElementById('contenedorReproductorBiblioteca');
+    const titulo = document.getElementById('tituloReproductorBiblioteca');
+    titulo.textContent = enlace.dataset.titulo || 'Reproductor de contenido';
+    contenedor.replaceChildren();
+
+    if (contenido.tipo === 'video') {
+        const video = document.createElement('video');
+        video.src = contenido.url;
+        video.controls = true;
+        video.autoplay = true;
+        video.playsInline = true;
+        video.className = 'w-100 h-100';
+        contenedor.appendChild(video);
+    } else {
+        const reproductor = document.createElement('iframe');
+        reproductor.src = contenido.url;
+        reproductor.title = titulo.textContent;
+        reproductor.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+        reproductor.allowFullscreen = true;
+        reproductor.referrerPolicy = 'strict-origin-when-cross-origin';
+        contenedor.appendChild(reproductor);
+    }
+
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalReproductorBiblioteca')).show();
+}
+
+document.getElementById('modalReproductorBiblioteca').addEventListener('hidden.bs.modal', function () {
+    document.getElementById('contenedorReproductorBiblioteca').replaceChildren();
+});
+
+function abrirModalEditarBiblioteca(boton) {
+    const form = document.getElementById('formEditarBiblioteca');
+    form.action = '/biblioteca/editar/' + boton.dataset.id;
+    document.getElementById('edit_biblioteca_fecha').value = boton.dataset.fecha || '';
+    document.getElementById('edit_biblioteca_evento').value = boton.dataset.evento || '';
+    document.getElementById('edit_biblioteca_link').value = boton.dataset.link || '';
+    document.getElementById('edit_biblioteca_observaciones').value = boton.dataset.observaciones || '';
+    new bootstrap.Modal(document.getElementById('modalEditarBiblioteca')).show();
+}
+
 (() => {
     const buscador = document.getElementById('buscadorBiblioteca');
     const limpiar = document.getElementById('limpiarBuscadorBiblioteca');

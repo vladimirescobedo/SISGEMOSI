@@ -85,6 +85,9 @@
                 <span class="fw-bold text-dark">Descargar Reportes en Excel:</span>
             </div>
             <div class="d-flex flex-wrap gap-2">
+                <button type="button" class="btn btn-outline-primary btn-sm px-3 shadow-sm fw-bold" data-bs-toggle="modal" data-bs-target="#modalReporteBienesTrabajador">
+                    <i class="bi bi-person-lines-fill me-1"></i> Bienes por Trabajador
+                </button>
                 <!-- Botón Todos -->
                 <a href="/prestamos/exportar-excel/{{ categoria.lower() }}?estado=TODOS" class="btn btn-success btn-sm px-3 shadow-sm">
                     📊 Todos los Bienes ({{ total_cat }})
@@ -125,6 +128,22 @@
         </div>
     </div>
 
+    <!-- Barra de Préstamo Múltiple con Checklist -->
+    <div id="barraPrestamoMultiple" class="alert alert-success d-none d-flex flex-wrap justify-content-between align-items-center gap-2 shadow-sm mb-3">
+        <div>
+            <i class="bi bi-check2-square me-1"></i>
+            <strong id="conteoSeleccionados">0</strong> bien(es) disponible(s) seleccionado(s) para préstamo múltiple.
+        </div>
+        <div class="d-flex gap-2">
+            <button type="button" class="btn btn-outline-secondary btn-sm fw-bold" onclick="limpiarSeleccionMultiple()">
+                Limpiar selección
+            </button>
+            <button type="button" class="btn btn-success btn-sm fw-bold" onclick="abrirModalPrestamoMultiple()">
+                <i class="bi bi-people-fill me-1"></i> Prestar Seleccionados a 1 Persona
+            </button>
+        </div>
+    </div>
+
     <!-- Tabla de Inventario -->
     <div class="card shadow-sm border-0">
         <div class="card-body p-0">
@@ -132,11 +151,21 @@
                 <table class="table table-hover align-middle mb-0" id="tablaInventario">
                     <thead class="table-dark text-center">
                         <tr>
+                            <th style="width: 42px;" title="Seleccionar disponibles">
+                                <input type="checkbox" class="form-check-input" id="chkTodosDisponibles" onclick="toggleTodosDisponibles(this)">
+                            </th>
                             <th style="width: 130px;"><i class="bi bi-upc-scan me-1"></i>Cód. Margesí</th>
                             <th><i class="bi bi-box-seam me-1"></i>Descripción / Tipo</th>
                             <th><i class="bi bi-tag me-1"></i>Marca / Modelo</th>
-                            <th><i class="bi bi-hash me-1"></i>Serie / IMEI</th>
+                            <th><i class="bi bi-hash me-1"></i>
+                                {% if categoria == 'TOKENS' %}Serie / Interfaz USB
+                                {% elif categoria == 'MOVILES' %}Serie / IMEI
+                                {% elif categoria == 'INFORMATICOS' %}N° de Serie
+                                {% else %}Serie / Medidas{% endif %}
+                            </th>
+                            {% if categoria == 'MOVILES' %}
                             <th><i class="bi bi-phone me-1"></i>Celular Institucional</th>
+                            {% endif %}
                             <th><i class="bi bi-heart-pulse me-1"></i>Estado Físico</th>
                             <th><i class="bi bi-clipboard-check me-1"></i>Control</th>
                             <th><i class="bi bi-person-badge me-1"></i>Identificador interno / Custodio</th>
@@ -147,6 +176,14 @@
                     <tbody>
                         {% for eq in equipos %}
                         <tr data-estado="{{ eq.estado }}" data-tipo="{{ eq.descripcion or eq.tipo_equipo }}" data-dni="{{ eq.trabajador_dni or '' }}">
+                            <td class="text-center">
+                                {% if eq.estado == 'EN ALMACEN' %}
+                                    <input type="checkbox" class="form-check-input chk-equipo-prestamo"
+                                        value="{{ eq.id }}"
+                                        data-label="{{ (eq.codigo_margesi or eq.codigo_interno) ~ ' - ' ~ (eq.descripcion or eq.tipo_equipo) ~ ((' (' ~ eq.marca ~ ')') if eq.marca else '') }}"
+                                        onchange="actualizarBarraPrestamoMultiple()">
+                                {% endif %}
+                            </td>
                             <td class="text-center fw-bold text-secondary">
                                 {{ eq.codigo_margesi or eq.codigo_interno }}
                             </td>
@@ -162,9 +199,11 @@
                             <td class="text-center font-monospace small">
                                 {{ eq.serie_medidas or eq.numero_serie or '-' }}
                             </td>
+                            {% if categoria == 'MOVILES' %}
                             <td class="text-center">
                                 {{ eq.celular_institucional or '-' }}
                             </td>
+                            {% endif %}
                             <td class="text-center">
                                 <span class="badge bg-secondary">{{ eq.estado_conservacion or 'BUENO' }}</span>
                             </td>
@@ -287,6 +326,44 @@
     </div>
 </div>
 
+<!-- MODAL: PRÉSTAMO MÚLTIPLE (CHECKLIST A UNA SOLA PERSONA) -->
+<div class="modal fade" id="modalPrestamoMultiple" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+        <form action="/prestamos/multiple" method="POST" class="modal-content">
+            <div class="modal-header bg-success text-white">
+                <h5 class="modal-title fw-bold"><i class="bi bi-check2-all me-2"></i>Préstamo Múltiple a una Sola Persona</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div id="multipleEquiposInputs"></div>
+                <div class="mb-3">
+                    <label class="form-label fw-bold"><i class="bi bi-list-check me-1 text-success"></i>Bienes seleccionados (<span id="multipleModalCount">0</span>):</label>
+                    <ul id="multipleEquiposResumen" class="list-group list-group-flush border rounded small" style="max-height: 200px; overflow-y: auto;"></ul>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label fw-bold"><i class="bi bi-person-badge me-1 text-primary"></i>Seleccionar Trabajador (Custodio Único) *</label>
+                    <select name="trabajador_id" class="form-select" required>
+                        <option value="">-- Seleccionar Trabajador --</option>
+                        {% for tr in trabajadores %}
+                            <option value="{{ tr.id }}">{{ tr.nombre_completo }} (DNI: {{ tr.dni }} - {{ tr.cargo }})</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="mb-2">
+                    <label class="form-label fw-bold"><i class="bi bi-clipboard-check me-1 text-primary"></i>Observaciones / Accesorios de Entrega:</label>
+                    <textarea name="observaciones_entrega" class="form-control" rows="2" placeholder="Ej: Entrega conjunta de laptop, monitor, teclado y token USB."></textarea>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                <button type="submit" class="btn btn-success fw-bold">
+                    <i class="bi bi-check-lg me-1"></i>Confirmar Préstamo Múltiple
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+
 <!-- MODAL: DEVOLUCIÓN -->
 <div class="modal fade" id="modalDevolucion" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered {% if categoria == 'MOVILES' %}modal-lg modal-dialog-scrollable{% endif %}">
@@ -353,9 +430,9 @@
                         <div class="col-12">
                             <label class="form-label mb-1">Recibí conforme (UTI)</label>
                             <div class="row g-2">
-                                <div class="col-md-8"><input type="text" name="recibe_nombre" class="form-control" value="ESCOBEDO MIRANDA VLADIMIR CLAUDIO" placeholder="Apellidos y nombres de quien recibe (UTI)" aria-label="Apellidos y nombres de quien recibe (UTI)" required></div>
+                                <div class="col-md-8"><input type="text" name="recibe_nombre" class="form-control" value="VLADIMIR CLAUDIO ESCOBEDO MIRANDA" placeholder="Nombres y apellidos de quien recibe (UTI)" aria-label="Nombres y apellidos de quien recibe (UTI)" required></div>
                                 <div class="col-md-4"><input type="text" name="recibe_dni" class="form-control" value="70309348" placeholder="DNI" aria-label="DNI de quien recibe (UTI)" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required></div>
-                                <div class="col-md-8"><input type="text" name="coordinador_nombre" class="form-control" value="MIGUEL ANGEL CHAMBI CCALLA" placeholder="Apellidos y nombres de jefatura / coordinación" aria-label="Nombre del jefe o coordinador" required></div>
+                                <div class="col-md-8"><input type="text" name="coordinador_nombre" class="form-control" value="MIGUEL ANGEL CHAMBI CCALLA" placeholder="Nombres y apellidos de jefatura / coordinación" aria-label="Nombre del jefe o coordinador" required></div>
                                 <div class="col-md-4"><input type="text" name="coordinador_dni" class="form-control" value="23903407" placeholder="DNI" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" aria-label="DNI del jefe o coordinador" required></div>
                             </div>
                         </div>
@@ -392,27 +469,38 @@
                 </div>
                 <div class="mb-3">
                     <label class="form-label fw-bold"><i class="bi bi-card-text me-1 text-primary"></i>Descripción del Bien *</label>
-                    <input type="text" name="descripcion" class="form-control" placeholder="Ej: CELULAR SMARTPHONE GALAXY A14" required>
+                    <input type="text" name="descripcion" class="form-control"
+                        placeholder="{% if categoria == 'TOKENS' %}Ej: TOKEN USB CRIPTOGRÁFICO PARA FIRMA DIGITAL{% elif categoria == 'INFORMATICOS' %}Ej: LAPTOP / MONITOR / IMPRESORA{% elif categoria == 'MOBILIARIO' %}Ej: ESCRITORIO / SILLA ERGONÓMICA{% else %}Ej: CELULAR SMARTPHONE GALAXY A14{% endif %}" required>
                 </div>
                 <div class="row g-2 mb-3">
                     <div class="col-6">
                         <label class="form-label"><i class="bi bi-tag me-1 text-primary"></i>Marca</label>
-                        <input type="text" name="marca" class="form-control" placeholder="Ej: SAMSUNG">
+                        <input type="text" name="marca" class="form-control"
+                            placeholder="{% if categoria == 'TOKENS' %}Ej: LONGMAI / FEITIAN{% elif categoria == 'INFORMATICOS' %}Ej: LENOVO / HP / DELL{% elif categoria == 'MOBILIARIO' %}Ej: GENÉRICO{% else %}Ej: SAMSUNG{% endif %}">
                     </div>
                     <div class="col-6">
                         <label class="form-label"><i class="bi bi-box me-1 text-primary"></i>Modelo</label>
-                        <input type="text" name="modelo" class="form-control" placeholder="Ej: A14 5G">
+                        <input type="text" name="modelo" class="form-control"
+                            placeholder="{% if categoria == 'TOKENS' %}Ej: mToken CryptoID USB{% elif categoria == 'INFORMATICOS' %}Ej: THINKPAD T14{% elif categoria == 'MOBILIARIO' %}Ej: EJECUTIVO{% else %}Ej: A14 5G{% endif %}">
                     </div>
                 </div>
                 <div class="mb-3">
-                    <label class="form-label"><i class="bi bi-hash me-1 text-primary"></i>Serie / IMEI / Medidas</label>
-                    <input type="text" name="serie_medidas" class="form-control" placeholder="Ej: 357494914612068">
+                    <label class="form-label"><i class="bi bi-hash me-1 text-primary"></i>
+                        {% if categoria == 'TOKENS' %}N° de Serie / Interfaz (USB-A / USB-C)
+                        {% elif categoria == 'MOVILES' %}Serie / IMEI
+                        {% elif categoria == 'INFORMATICOS' %}N° de Serie / Características
+                        {% else %}Serie / Medidas{% endif %}
+                    </label>
+                    <input type="text" name="serie_medidas" class="form-control"
+                        placeholder="{% if categoria == 'TOKENS' %}Ej: LM202600154 (USB){% elif categoria == 'INFORMATICOS' %}Ej: SN-PF3X9K21{% elif categoria == 'MOBILIARIO' %}Ej: 1.50m x 0.70m{% else %}Ej: 357494914612068{% endif %}">
                 </div>
+                {% if categoria == 'MOVILES' %}
                 <div class="mb-3">
                     <label class="form-label"><i class="bi bi-phone me-1 text-primary"></i>Celular Institucional</label>
                     <input type="text" name="celular_institucional" class="form-control" placeholder="Ej: 999888777" inputmode="numeric" pattern="[0-9]{1,15}" maxlength="15" title="Ingrese solo números" oninput="this.value = this.value.replace(/[^0-9]/g, '').slice(0, 15)">
                     <div class="form-text">No se permiten números repetidos. Al asignar el móvil, el número se sincroniza con Personal.</div>
                 </div>
+                {% endif %}
                 <div class="row g-2 mb-3">
                     <div class="col-6">
                         <label class="form-label"><i class="bi bi-heart-pulse me-1 text-primary"></i>Estado Conservación</label>
@@ -471,14 +559,23 @@
                     </div>
                 </div>
                 <div class="mb-3">
-                    <label class="form-label"><i class="bi bi-hash me-1 text-primary"></i>Serie / IMEI / Medidas</label>
+                    <label class="form-label"><i class="bi bi-hash me-1 text-primary"></i>
+                        {% if categoria == 'TOKENS' %}N° de Serie / Interfaz (USB-A / USB-C)
+                        {% elif categoria == 'MOVILES' %}Serie / IMEI
+                        {% elif categoria == 'INFORMATICOS' %}N° de Serie / Características
+                        {% else %}Serie / Medidas{% endif %}
+                    </label>
                     <input type="text" name="serie_medidas" id="edit_serie_medidas" class="form-control">
                 </div>
+                {% if categoria == 'MOVILES' %}
                 <div class="mb-3">
                     <label class="form-label"><i class="bi bi-phone me-1 text-primary"></i>Celular Institucional</label>
                     <input type="text" name="celular_institucional" id="edit_celular_institucional" class="form-control" placeholder="Ej: 999888777" inputmode="numeric" pattern="[0-9]{1,15}" maxlength="15" title="Ingrese solo números" oninput="this.value = this.value.replace(/[^0-9]/g, '').slice(0, 15)">
                     <div class="form-text">El número se sincroniza con Personal para el trabajador custodio actual.</div>
                 </div>
+                {% else %}
+                <input type="hidden" name="celular_institucional" id="edit_celular_institucional" value="">
+                {% endif %}
                 <div class="row g-2 mb-3">
                     <div class="col-6">
                         <label class="form-label"><i class="bi bi-heart-pulse me-1 text-primary"></i>Estado Conservación</label>
@@ -548,6 +645,7 @@
 </div>
 
 <!-- JAVASCRIPT DE FILTRADO Y MODALES -->
+{% include "partials/modal_reporte_bienes_trabajador.html" %}
 <script>
 let lectorCodigo = null;
 
@@ -616,6 +714,60 @@ function abrirModalPrestamo(id, texto) {
     document.getElementById('prestamo_equipo_id').value = id;
     document.getElementById('prestamo_equipo_texto').value = texto;
     new bootstrap.Modal(document.getElementById('modalPrestamo')).show();
+}
+
+function toggleTodosDisponibles(master) {
+    const checkboxes = document.querySelectorAll('#tablaInventario tbody tr .chk-equipo-prestamo');
+    checkboxes.forEach(chk => {
+        const fila = chk.closest('tr');
+        if (fila && fila.style.display !== 'none') {
+            chk.checked = master.checked;
+        }
+    });
+    actualizarBarraPrestamoMultiple();
+}
+
+function actualizarBarraPrestamoMultiple() {
+    const seleccionados = Array.from(document.querySelectorAll('.chk-equipo-prestamo:checked'));
+    const barra = document.getElementById('barraPrestamoMultiple');
+    document.getElementById('conteoSeleccionados').innerText = seleccionados.length;
+    if (seleccionados.length > 0) {
+        barra.classList.remove('d-none');
+    } else {
+        barra.classList.add('d-none');
+        const master = document.getElementById('chkTodosDisponibles');
+        if (master) master.checked = false;
+    }
+}
+
+function limpiarSeleccionMultiple() {
+    document.querySelectorAll('.chk-equipo-prestamo').forEach(chk => { chk.checked = false; });
+    const master = document.getElementById('chkTodosDisponibles');
+    if (master) master.checked = false;
+    actualizarBarraPrestamoMultiple();
+}
+
+function abrirModalPrestamoMultiple() {
+    const seleccionados = Array.from(document.querySelectorAll('.chk-equipo-prestamo:checked'));
+    if (!seleccionados.length) return;
+    const inputsBox = document.getElementById('multipleEquiposInputs');
+    const resumenBox = document.getElementById('multipleEquiposResumen');
+    inputsBox.innerHTML = '';
+    resumenBox.innerHTML = '';
+    seleccionados.forEach(chk => {
+        const hid = document.createElement('input');
+        hid.type = 'hidden';
+        hid.name = 'equipo_ids';
+        hid.value = chk.value;
+        inputsBox.appendChild(hid);
+
+        const li = document.createElement('li');
+        li.className = 'list-group-item py-1';
+        li.textContent = chk.dataset.label || `Bien #${chk.value}`;
+        resumenBox.appendChild(li);
+    });
+    document.getElementById('multipleModalCount').innerText = seleccionados.length;
+    new bootstrap.Modal(document.getElementById('modalPrestamoMultiple')).show();
 }
 
 function abrirModalDevolucion(id, texto) {
@@ -759,12 +911,12 @@ function filtrarEstadoRapido(estado, btn) {
 }
 
 function aplicarFiltros() {
-    const busqueda = document.getElementById('buscadorTabla').value.toLowerCase().trim();
+    const busqueda = normalizarTextoBusqueda(document.getElementById('buscadorTabla').value).trim();
     const tipo = document.getElementById('filtroTipo').value;
     const filas = document.querySelectorAll('#tablaInventario tbody tr');
 
     filas.forEach(fila => {
-        const textoFila = `${fila.innerText} ${fila.dataset.dni || ''}`.toLowerCase();
+        const textoFila = normalizarTextoBusqueda(`${fila.innerText} ${fila.dataset.dni || ''}`);
         const filaEstado = fila.getAttribute('data-estado');
         const filaTipo = fila.getAttribute('data-tipo');
 

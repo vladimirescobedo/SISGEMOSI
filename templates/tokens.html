@@ -70,7 +70,7 @@
             {% for cert in alertas %}
             <div class="list-group-item d-flex flex-wrap justify-content-between align-items-center gap-2">
                 <div>
-                    <strong>{{ cert.apellido_paterno }} {{ cert.apellido_materno }}, {{ cert.nombres }}</strong>
+                    <strong>{{ cert.nombres }} {{ cert.apellido_paterno }} {{ cert.apellido_materno }}</strong>
                     <span class="badge bg-dark ms-1">DNI: {{ cert.dni }}</span>
                     <div class="small text-muted">{{ cert.tipo_certificado }} · Caduca {{ cert.fecha_caducidad_display }}</div>
                 </div>
@@ -111,8 +111,8 @@
             <table class="table table-hover table-striped align-middle mb-0" id="tablaCertificados">
                 <thead class="table-dark">
                     <tr>
-                        <th>N°</th><th>DNI</th><th>APELL. PATERNO</th><th>APELL. MATERNO</th>
-                        <th>NOMBRES</th><th>CARGO</th><th>OFICINA</th><th>CORREO</th>
+                        <th>N°</th><th>DNI</th><th>NOMBRES</th><th>APELL. PATERNO</th>
+                        <th>APELL. MATERNO</th><th>CARGO</th><th>OFICINA</th><th>CORREO</th>
                         <th>TITULAR</th><th>N° RESOLUCIÓN</th>
                         <th>TIPO CERTIFICADO</th><th>N° SERIE</th><th>N° ACTA ENTREGA</th><th>HOST DE PC</th>
                         <th>FECHA INICIO</th><th>FECHA EXPIRACIÓN</th>
@@ -124,9 +124,9 @@
                     <tr data-busqueda="{{ cert.dni }} {{ cert.apellido_paterno }} {{ cert.apellido_materno }} {{ cert.nombres }} {{ cert.cargo }} {{ cert.oficina }} {{ cert.correo }} {{ cert.numero_resolucion }} {{ cert.tipo_certificado }} {{ cert.numero_serie }} {{ cert.numero_acta_entrega }} {{ cert.nombre_host }}">
                         <td>{{ loop.index }}</td>
                         <td class="fw-bold">{{ cert.dni }}</td>
+                        <td>{{ cert.nombres }}</td>
                         <td>{{ cert.apellido_paterno }}</td>
                         <td>{{ cert.apellido_materno }}</td>
-                        <td>{{ cert.nombres }}</td>
                         <td>{{ cert.cargo or '-' }}</td>
                         <td>{{ cert.oficina or '-' }}</td>
                         <td>{{ cert.correo or '-' }}</td>
@@ -224,15 +224,15 @@
                             data-paterno="{{ tr.apellido_paterno }}" data-materno="{{ tr.apellido_materno }}"
                             data-cargo="{{ tr.cargo or '' }}"
                             data-correo="{{ tr.correo_institucional or tr.correo_personal or '' }}">
-                            {{ tr.apellido_paterno }} {{ tr.apellido_materno }}, {{ tr.nombres }} — DNI {{ tr.dni }}
+                            {{ tr.nombres }} {{ tr.apellido_paterno }} {{ tr.apellido_materno }} — DNI {{ tr.dni }}
                         </option>
                         {% endfor %}
                     </select>
                 </div>
                 <div class="col-md-4"><label class="form-label">DNI *</label><input class="form-control js-dni" name="dni" inputmode="numeric" pattern="[0-9]{1,30}" maxlength="30" title="Ingrese solo números" oninput="this.value = this.value.replace(/[^0-9]/g, '').slice(0, 30)" required></div>
-                <div class="col-md-4"><label class="form-label">Apellido paterno *</label><input class="form-control js-paterno" name="apellido_paterno" required></div>
-                <div class="col-md-4"><label class="form-label">Apellido materno *</label><input class="form-control js-materno" name="apellido_materno" required></div>
                 <div class="col-md-6"><label class="form-label">Nombres *</label><input class="form-control js-nombres" name="nombres" required></div>
+                <div class="col-md-3"><label class="form-label">Apellido paterno *</label><input class="form-control js-paterno" name="apellido_paterno" required></div>
+                <div class="col-md-3"><label class="form-label">Apellido materno *</label><input class="form-control js-materno" name="apellido_materno" required></div>
                 <div class="col-md-6"><label class="form-label">Cargo / participación *</label><input class="form-control js-cargo" name="cargo" required></div>
                 <div class="col-md-6"><label class="form-label">Oficina / comité</label><input class="form-control" name="oficina"></div>
                 <div class="col-md-6"><label class="form-label">Correo</label><input class="form-control js-correo" type="email" name="correo"></div>
@@ -306,15 +306,15 @@
                             data-paterno="{{ tr.apellido_paterno }}" data-materno="{{ tr.apellido_materno }}"
                             data-cargo="{{ tr.cargo or '' }}"
                             data-correo="{{ tr.correo_institucional or tr.correo_personal or '' }}">
-                            {{ tr.apellido_paterno }} {{ tr.apellido_materno }}, {{ tr.nombres }} — DNI {{ tr.dni }}
+                            {{ tr.nombres }} {{ tr.apellido_paterno }} {{ tr.apellido_materno }} — DNI {{ tr.dni }}
                         </option>
                         {% endfor %}
                     </select>
                 </div>
                 <div class="col-md-4"><label class="form-label">DNI *</label><input class="form-control js-dni" name="dni" id="edit_token_dni" inputmode="numeric" pattern="[0-9]{1,30}" maxlength="30" title="Ingrese solo números" oninput="this.value = this.value.replace(/[^0-9]/g, '').slice(0, 30)" required></div>
-                <div class="col-md-4"><label class="form-label">Apellido paterno *</label><input class="form-control js-paterno" name="apellido_paterno" id="edit_token_paterno" required></div>
-                <div class="col-md-4"><label class="form-label">Apellido materno *</label><input class="form-control js-materno" name="apellido_materno" id="edit_token_materno" required></div>
                 <div class="col-md-6"><label class="form-label">Nombres *</label><input class="form-control js-nombres" name="nombres" id="edit_token_nombres" required></div>
+                <div class="col-md-3"><label class="form-label">Apellido paterno *</label><input class="form-control js-paterno" name="apellido_paterno" id="edit_token_paterno" required></div>
+                <div class="col-md-3"><label class="form-label">Apellido materno *</label><input class="form-control js-materno" name="apellido_materno" id="edit_token_materno" required></div>
                 <div class="col-md-6"><label class="form-label">Cargo / participación *</label><input class="form-control js-cargo" name="cargo" id="edit_token_cargo" required></div>
                 <div class="col-md-6"><label class="form-label">Oficina / comité</label><input class="form-control" name="oficina" id="edit_token_oficina"></div>
                 <div class="col-md-6"><label class="form-label">Correo</label><input class="form-control js-correo" type="email" name="correo" id="edit_token_correo"></div>
@@ -366,9 +366,9 @@
 {% block extra_js %}
 <script>
     document.getElementById('buscarCertificado')?.addEventListener('input', function () {
-        const termino = this.value.trim().toLocaleLowerCase('es');
+        const termino = normalizarTextoBusqueda(this.value).trim();
         document.querySelectorAll('#tablaCertificados tbody tr[data-busqueda]').forEach(function (fila) {
-            fila.hidden = !fila.dataset.busqueda.toLocaleLowerCase('es').includes(termino);
+            fila.hidden = !normalizarTextoBusqueda(fila.dataset.busqueda).includes(termino);
         });
     });
 
